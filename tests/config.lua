@@ -94,5 +94,5 @@ configAddon.db.locked = false
 window:Hide()
 assert(configAddon.db.locked and requested == 1 and inline == 0)
 window:Show(); window:Hide()
-assert(requested == 1 and UISpecialFrames[1] == "LunaObjTrackerConfigWindow")
-print("PASS: config close only requests relocking when needed and preserves Escape registration")
+assert(requested == 1 and #UISpecialFrames == 0, "must not register in UISpecialFrames (taints CloseAllWindows)")
+print("PASS: config close only requests relocking when needed and never touches UISpecialFrames")

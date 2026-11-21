@@ -543,7 +543,8 @@ local function GetTimeLeftString(questID)
     return ""
 end
 
-local function BuildTimerBtn(displaySecs, color)
+local FAILED_TEXT = "|cFFFF2222Failed|r"
+local function BuildTimerBtn(displaySecs, color, failed)
     local btn = AcquireItem()
     btn:Show()
     btn.questID = nil
@@ -570,7 +571,7 @@ local function BuildTimerBtn(displaySecs, color)
 
     local m = math.floor(displaySecs / 60)
     local s = math.floor(displaySecs % 60)
-    btn.Text:SetText(string.format("|cFF%s%02d:%02d|r", color, m, s))
+    btn.Text:SetText(failed and FAILED_TEXT or string.format("|cFF%s%02d:%02d|r", color, m, s))
 
     local textHeight = SafeTextMeasurement(btn.Text:GetStringHeight(), timerSize)
     local lineHeight = math.max(textHeight, timerSize)
@@ -580,10 +581,11 @@ local function BuildTimerBtn(displaySecs, color)
 end
 
 -- Countdown (counts down to 0)
-local function PlaceTimerLine(key, secs)
+-- failsAtZero: timed quests show a red "Failed" instead of 00:00.
+local function PlaceTimerLine(key, secs, failsAtZero)
     local color = secs > 300 and "00FF00" or secs > 60 and "FFFF00" or "FF4444"
-    local btn = BuildTimerBtn(secs, color)
-    activeTimerBtns[key] = { btn = btn, endTime = GetTime() + secs, isElapsed = false }
+    local btn = BuildTimerBtn(secs, color, failsAtZero and secs <= 0)
+    activeTimerBtns[key] = { btn = btn, endTime = GetTime() + secs, isElapsed = false, failsAtZero = failsAtZero }
 end
 
 -- Elapsed (counts up from initial value)
@@ -592,12 +594,31 @@ local function PlaceElapsedLine(key, initialElapsed)
     activeTimerBtns[key] = { btn = btn, startTime = GetTime() - initialElapsed, isElapsed = true }
 end
 
+-- Quests with a built-in time limit (e.g. "Alpha Strike"): seconds remaining,
+-- or nil. Only plain numbers the addon may read are used.
+local function GetTimedQuestSeconds(questID)
+    local api = _G.C_QuestLog and _G.C_QuestLog.GetTimeAllowed
+    if not api then return nil end
+    local ok, total, elapsed = pcall(api, questID)
+    if not ok or type(total) ~= "number" or type(elapsed) ~= "number"
+        or not Secret.CanAccessValue(total) or not Secret.CanAccessValue(elapsed) then
+        return nil
+    end
+    if total <= 0 then return nil end
+    return math.max(0, total - elapsed)
+end
+
 local function AddTimerLine(questID)
     if not addonTable.db.showQuestCountdown then return end
-    if not (C_TaskQuest and C_TaskQuest.GetQuestTimeLeftSeconds) then return end
-    local secs = C_TaskQuest.GetQuestTimeLeftSeconds(questID)
-    if not secs or secs <= 0 or secs > 3600 then return end
-    PlaceTimerLine(questID, secs)
+    if C_TaskQuest and C_TaskQuest.GetQuestTimeLeftSeconds then
+        local secs = C_TaskQuest.GetQuestTimeLeftSeconds(questID)
+        if secs and secs > 0 and secs <= 3600 then
+            PlaceTimerLine(questID, secs)
+            return
+        end
+    end
+    local timed = GetTimedQuestSeconds(questID)
+    if timed then PlaceTimerLine(questID, timed, true) end
 end
 
 local useMetric = not (GetLocale() == "enUS" or GetLocale() == "enGB")
@@ -1803,7 +1824,11 @@ local function SyncContentTickers(state)
                     end
                     local m = math.floor(display / 60)
                     local s = math.floor(display % 60)
-                    btn.Text:SetText(string.format("|cFF%s%02d:%02d|r", color, m, s))
+                    if entry.failsAtZero and display <= 0 then
+                        btn.Text:SetText(FAILED_TEXT)
+                    else
+                        btn.Text:SetText(string.format("|cFF%s%02d:%02d|r", color, m, s))
+                    end
                 end
             end
         end)

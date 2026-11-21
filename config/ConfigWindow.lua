@@ -31,13 +31,27 @@ function addonTable.Config.Initialize()
     configWindow:SetMovable(true)
     configWindow:EnableMouse(true)
     configWindow:SetFrameStrata("DIALOG")
-    tinsert(UISpecialFrames, "LunaObjTrackerConfigWindow")
+    -- Escape closes the window through our own key handler. Adding the frame
+    -- to UISpecialFrames would make Blizzard's CloseAllWindows (run on every
+    -- loading screen and Escape press) read an addon-written entry, which
+    -- taints that whole call chain and breaks the native tracker's aura reads.
+    configWindow:EnableKeyboard(true)
+    configWindow:SetPropagateKeyboardInput(true)
+    configWindow:SetScript("OnKeyDown", function(self, key)
+        if key == "ESCAPE" then
+            self:SetPropagateKeyboardInput(false)
+            self:Hide()
+        else
+            self:SetPropagateKeyboardInput(true)
+        end
+    end)
+    configWindow:HookScript("OnShow", function(self) self:SetPropagateKeyboardInput(true) end)
     configWindow:RegisterForDrag("LeftButton")
     configWindow:SetScript("OnDragStart", configWindow.StartMoving)
     configWindow:SetScript("OnDragStop", configWindow.StopMovingOrSizing)
 
     configWindow:SetScript("OnHide", function()
-        -- Keep Escape-to-close, but avoid running tracker/native visibility
+        -- Escape-to-close is handled above; avoid running tracker/native visibility
         -- changes inline in Blizzard's CloseSpecialWindows call chain.
         if addonTable.db and not addonTable.db.locked then
             addonTable.db.locked = true
