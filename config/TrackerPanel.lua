@@ -88,7 +88,7 @@ function addonTable.ConfigSetup.Tracker(panel, tab, configWindow)
     local sectionOffset = 0
     local function CreatePage(title, description)
         local heights = {
-            General = 180, ["Sorting & Filtering"] = 690, Display = 410,
+            General = 180, ["Sorting & Filtering"] = 690, Display = 460,
             Behavior = 480, Sounds = 370, ["Size & Position"] = 470,
             Fonts = 550, Colors = 450,
         }
@@ -405,6 +405,17 @@ function addonTable.ConfigSetup.Tracker(panel, tab, configWindow)
         UpdateTracker()
     end)
 
+    local questRewardCheckbox = CreateFrame("CheckButton", "UIThingsTrackerQuestRewardCheckbox", panel,
+        "ChatConfigCheckButtonTemplate")
+    questRewardCheckbox:SetPoint("TOPLEFT", 300, -74)
+    questRewardCheckbox:SetHitRectInsets(0, -160, 0, 0)
+    SetCheckButtonLabel(questRewardCheckbox, "Show Quest Reward Icons")
+    questRewardCheckbox:SetChecked(addonTable.db.showQuestRewardIcons)
+    questRewardCheckbox:SetScript("OnClick", function(self)
+        addonTable.db.showQuestRewardIcons = self:GetChecked()
+        UpdateTracker()
+    end)
+
     local hideCompletedCheckbox = CreateFrame("CheckButton", "UIThingsTrackerHideCompletedCheckbox", panel,
         "ChatConfigCheckButtonTemplate")
     hideCompletedCheckbox:SetPoint("TOPLEFT", 20, -106)
@@ -497,12 +508,40 @@ function addonTable.ConfigSetup.Tracker(panel, tab, configWindow)
         "ChatConfigCheckButtonTemplate")
     tooltipCheckbox:SetPoint("TOPLEFT", 20, -330)
     tooltipCheckbox:SetHitRectInsets(0, -130, 0, 0)
-    local tooltipLabel = SetCheckButtonLabel(tooltipCheckbox, "Tooltip Preview (temporarily unavailable)")
-    tooltipCheckbox:SetChecked(false)
-    tooltipCheckbox:Disable()
-    if tooltipLabel then tooltipLabel:SetTextColor(.48, .53, .59) end
+    SetCheckButtonLabel(tooltipCheckbox, "Tooltip Preview on Hover")
+    tooltipCheckbox:SetChecked(addonTable.db.showTooltipPreview)
     tooltipCheckbox:SetScript("OnClick", function(self)
         addonTable.db.showTooltipPreview = self:GetChecked()
+        UpdateTracker()
+    end)
+
+    local allProgressCheckbox = CreateFrame("CheckButton", "UIThingsTrackerAllProgressCheckbox", panel,
+        "ChatConfigCheckButtonTemplate")
+    allProgressCheckbox:SetPoint("TOPLEFT", 20, -362)
+    allProgressCheckbox:SetHitRectInsets(0, -200, 0, 0)
+    SetCheckButtonLabel(allProgressCheckbox, "Progress Bars on All Objectives")
+    allProgressCheckbox:SetChecked(addonTable.db.showAllObjectiveProgress)
+    allProgressCheckbox:SetScript("OnClick", function(self)
+        addonTable.db.showAllObjectiveProgress = self:GetChecked()
+        UpdateTracker()
+    end)
+
+    local progressHeightSlider = CreateLabeledSlider("UIThingsTrackerProgressHeightSlider", panel)
+    progressHeightSlider:SetPoint("TOPLEFT", 300, -380)
+    progressHeightSlider:SetMinMaxValues(2, 12)
+    progressHeightSlider:SetValueStep(1)
+    progressHeightSlider:SetObeyStepOnDrag(true)
+    progressHeightSlider:SetWidth(180)
+    local progressHeight = addonTable.db.progressBarHeight or 3
+    _G[progressHeightSlider:GetName() .. 'Text']:SetText(string.format("Progress Bar Height: %d", progressHeight))
+    _G[progressHeightSlider:GetName() .. 'Low']:SetText("2")
+    _G[progressHeightSlider:GetName() .. 'High']:SetText("12")
+    progressHeightSlider:SetValue(progressHeight)
+    progressHeightSlider:SetScript("OnValueChanged", function(self, value)
+        value = math.floor(value + 0.5)
+        if value == addonTable.db.progressBarHeight then return end
+        addonTable.db.progressBarHeight = value
+        _G[self:GetName() .. 'Text']:SetText(string.format("Progress Bar Height: %d", value))
         UpdateTracker()
     end)
 
@@ -602,11 +641,11 @@ function addonTable.ConfigSetup.Tracker(panel, tab, configWindow)
     local rightClickCheckbox = CreateFrame("CheckButton", "UIThingsTrackerRightClickCheckbox", panel,
         "ChatConfigCheckButtonTemplate")
     rightClickCheckbox:SetPoint("TOPLEFT", 20, -311)
-    rightClickCheckbox:SetHitRectInsets(0, -160, 0, 0)
-    SetCheckButtonLabel(rightClickCheckbox, "Right-Click: Super Track")
-    rightClickCheckbox:SetChecked(addonTable.db.rightClickSuperTrack)
+    rightClickCheckbox:SetHitRectInsets(0, -240, 0, 0)
+    SetCheckButtonLabel(rightClickCheckbox, "Right-Click: Quest Menu (off: Super Track)")
+    rightClickCheckbox:SetChecked(addonTable.db.rightClickMenu)
     rightClickCheckbox:SetScript("OnClick", function(self)
-        addonTable.db.rightClickSuperTrack = self:GetChecked()
+        addonTable.db.rightClickMenu = self:GetChecked()
     end)
 
     local middleShareCheckbox = CreateFrame("CheckButton", "UIThingsTrackerMiddleShareCheckbox", panel,

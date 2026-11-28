@@ -43,8 +43,16 @@ local GetAchievementNumCriteria = Secret.WrapQuery(GetAchievementNumCriteria, 0)
 local GetAchievementCriteriaInfo = Secret.WrapQuery(GetAchievementCriteriaInfo)
 local GetQuestLogSpecialItemInfo = Secret.WrapQuery(GetQuestLogSpecialItemInfo)
 local GetQuestLogIsAutoComplete = Secret.WrapQuery(GetQuestLogIsAutoComplete)
-local GetNumQuestLogRewards = Secret.WrapQuery(GetNumQuestLogRewards, 0)
-local GetQuestLogRewardMoney = Secret.WrapQuery(GetQuestLogRewardMoney, 0)
+-- Quest reward queries, grouped to stay under Lua's 200-local limit for this file.
+local RewardAPI = {
+    NumRewards = Secret.WrapQuery(GetNumQuestLogRewards, 0),
+    Money = Secret.WrapQuery(GetQuestLogRewardMoney, 0),
+    RewardInfo = Secret.WrapQuery(GetQuestLogRewardInfo),
+    NumChoices = Secret.WrapQuery(GetNumQuestLogChoices, 0),
+    ChoiceInfo = Secret.WrapQuery(GetQuestLogChoiceInfo),
+    NumCurrencies = Secret.WrapQuery(GetNumQuestLogRewardCurrencies, 0),
+    CurrencyInfo = Secret.WrapQuery(GetQuestLogRewardCurrencyInfo),
+}
 local GetWorldElapsedTimers = Secret.WrapQuery(GetWorldElapsedTimers)
 local GetWorldElapsedTime = Secret.WrapQuery(GetWorldElapsedTime)
 
@@ -156,6 +164,140 @@ local function CreateToggleButton(parent)
     return btn
 end
 
+-- Alt+click toggles a quest as a favorite. Local saved state only, so it is
+-- allowed in combat; the group itself is redrawn by the next full update.
+local function ToggleFavoriteQuest(questID)
+    local db = addonTable.charDB
+    if not db then return end
+    db.favoriteQuests = db.favoriteQuests or {}
+    local title = C_QuestLog.GetTitleForQuestID(questID) or tostring(questID)
+    if db.favoriteQuests[questID] then
+        db.favoriteQuests[questID] = nil
+        print("|cFF00FF96Objective Tracker:|r removed from favorites: " .. title)
+    else
+        db.favoriteQuests[questID] = true
+        print("|cFF00FF96Objective Tracker:|r added to favorites: " .. title)
+    end
+    SafeAfter(0.1, addonTable.ObjectiveTracker.UpdateContent)
+end
+
+-- Quest actions shared by the click shortcuts and the right-click menu. All
+-- of them are out-of-combat only (callers check InCombatLockdown).
+local ShareQuest, OpenQuestDetails, OpenQuestMenu
+do
+    local function RefreshSoon() SafeAfter(0.1, addonTable.ObjectiveTracker.UpdateContent) end
+
+    ShareQuest = function(questID)
+        if IsInGroup() and C_QuestLog.IsPushableQuest(questID) then
+            C_QuestLog.SetSelectedQuest(questID)
+            QuestLogPushQuest()
+        end
+    end
+
+    OpenQuestDetails = function(questID)
+        if QuestMapFrame_OpenToQuestDetails then
+            -- Opens the world map + quest log and focuses the quest (no
+            -- separate ToggleQuestLog needed — OpenToQuestDetails calls
+            -- OpenQuestLog itself). Do not replace or wrap map pin methods to
+            -- compensate for focused-quest taint: doing so taints area-POI
+            -- tooltip widget execution and poisons secret text measurements.
+            QuestMapFrame_OpenToQuestDetails(questID)
+        elseif QuestLog_OpenToQuest then
+            QuestLog_OpenToQuest(questID)
+        end
+    end
+
+    -- Retail uses C_QuestLog.SetAbandonQuest/AbandonQuest; older clients use globals.
+    -- The pending quest is read back before abandoning (as Blizzard's own
+    -- confirmation does), so the entry is only offered when that is possible.
+    local function GetAbandonAPI()
+        local api = _G.C_QuestLog
+        local setAbandon = api and api.SetAbandonQuest or _G.SetAbandonQuest
+        local abandon = api and api.AbandonQuest or _G.AbandonQuest
+        local canVerify = (api and api.GetAbandonQuest) or _G.GetAbandonQuestName
+        if api and api.SetSelectedQuest and setAbandon and abandon and canVerify then return setAbandon, abandon end
+    end
+
+    -- True only if the client's pending abandon is exactly this quest.
+    local function IsPendingAbandon(questID)
+        local api = _G.C_QuestLog
+        if api and api.GetAbandonQuest then
+            local ok, pending = pcall(api.GetAbandonQuest)
+            return ok and Secret.CanAccessValue(pending) and pending == questID
+        end
+        local title = C_QuestLog.GetTitleForQuestID(questID)
+        local ok, pendingName = pcall(_G.GetAbandonQuestName)
+        return ok and type(title) == "string" and Secret.CanAccessValue(pendingName) and pendingName == title
+    end
+
+    local function CanAbandon(questID)
+        if not GetAbandonAPI() then return false end
+        if C_QuestLog.CanAbandonQuest then
+            local allowed = C_QuestLog.CanAbandonQuest(questID)
+            return Secret.CanAccessValue(allowed) and allowed == true
+        end
+        return true
+    end
+
+    local function AbandonQuestByID(questID)
+        local setAbandon, abandon = GetAbandonAPI()
+        if not setAbandon then return end
+        local previous = C_QuestLog.GetSelectedQuest and C_QuestLog.GetSelectedQuest()
+        C_QuestLog.SetSelectedQuest(questID)
+        setAbandon()
+        if IsPendingAbandon(questID) then
+            abandon()
+        else
+            print("|cFF00FF96Objective Tracker:|r couldn't confirm which quest would be abandoned; nothing was abandoned.")
+        end
+        if previous and previous ~= 0 and previous ~= questID then C_QuestLog.SetSelectedQuest(previous) end
+        RefreshSoon()
+    end
+
+    local function SetWatched(questID, watch)
+        local isWorldQuest = C_QuestLog.IsWorldQuest(questID)
+        local manual = Enum and Enum.QuestWatchType and Enum.QuestWatchType.Manual
+        if watch then
+            if isWorldQuest and C_QuestLog.AddWorldQuestWatch then
+                C_QuestLog.AddWorldQuestWatch(questID, manual)
+            else
+                C_QuestLog.AddQuestWatch(questID, manual)
+            end
+        elseif isWorldQuest and C_QuestLog.RemoveWorldQuestWatch then
+            C_QuestLog.RemoveWorldQuestWatch(questID)
+        else
+            C_QuestLog.RemoveQuestWatch(questID)
+        end
+        RefreshSoon()
+    end
+
+    OpenQuestMenu = function(questID)
+        if InCombatLockdown() or not addonTable.QuestMenu then return end
+        local title = C_QuestLog.GetTitleForQuestID(questID)
+        local isSuperTracked = C_SuperTrack.GetSuperTrackedQuestID() == questID
+        local favorites = addonTable.charDB and addonTable.charDB.favoriteQuests
+        local isFavorite = favorites and favorites[questID]
+        local isWatched = C_QuestLog.GetQuestWatchType(questID) ~= nil
+        local entries = {
+            { text = isSuperTracked and "Stop super-tracking" or "Super-track", func = function()
+                if isSuperTracked then C_SuperTrack.ClearAllSuperTracked() else C_SuperTrack.SetSuperTrackedQuestID(questID) end
+                RefreshSoon()
+            end },
+            { text = isFavorite and "Remove from favorites" or "Add to favorites",
+                func = function() ToggleFavoriteQuest(questID) end },
+            { text = isWatched and "Untrack" or "Track", func = function() SetWatched(questID, not isWatched) end },
+            { text = "Share with party", disabled = not (IsInGroup() and C_QuestLog.IsPushableQuest(questID)),
+                func = function() ShareQuest(questID) end },
+            { text = "Show on map", func = function() OpenQuestDetails(questID) end },
+        }
+        if CanAbandon(questID) then
+            entries[#entries + 1] = { text = "Abandon quest", confirm = "Click again to abandon",
+                color = { 1, .45, .45 }, func = function() AbandonQuestByID(questID) end }
+        end
+        addonTable.QuestMenu.Open(type(title) == "string" and title or "Quest", entries)
+    end
+end
+
 local function OnQuestClick(self, button)
     if button == "LeftButton" and IsShiftKeyDown() and self.questID and type(self.questID) == "number" and addonTable.db.shiftClickLink then
         local questLink = GetQuestLink(self.questID)
@@ -164,6 +306,11 @@ local function OnQuestClick(self, button)
         elseif questLink then
             ChatFrame_OpenChat(questLink)
         end
+        return
+    end
+
+    if button == "LeftButton" and IsAltKeyDown() and self.questID and type(self.questID) == "number" then
+        ToggleFavoriteQuest(self.questID)
         return
     end
 
@@ -178,14 +325,17 @@ local function OnQuestClick(self, button)
     end
 
     if button == "MiddleButton" and self.questID and type(self.questID) == "number" and addonTable.db.middleClickShare then
-        if IsInGroup() and C_QuestLog.IsPushableQuest(self.questID) then
-            C_QuestLog.SetSelectedQuest(self.questID)
-            QuestLogPushQuest()
-        end
+        ShareQuest(self.questID)
         return
     end
 
-    if button == "RightButton" and self.questID and type(self.questID) == "number" and addonTable.db.rightClickSuperTrack then
+    if button == "RightButton" and self.questID and type(self.questID) == "number" and addonTable.db.rightClickMenu then
+        OpenQuestMenu(self.questID)
+        return
+    end
+
+    -- With the menu turned off, right-click keeps the old super-track toggle.
+    if button == "RightButton" and self.questID and type(self.questID) == "number" then
         if C_SuperTrack.GetSuperTrackedQuestID() == self.questID then
             C_SuperTrack.ClearAllSuperTracked()
         else
@@ -215,16 +365,7 @@ local function OnQuestClick(self, button)
     end
 
     if button == "LeftButton" and not InCombatLockdown() and self.questID and type(self.questID) == "number" and addonTable.db.clickOpenQuest then
-        if QuestMapFrame_OpenToQuestDetails then
-            -- Opens the world map + quest log and focuses the quest (no
-            -- separate ToggleQuestLog needed — OpenToQuestDetails calls
-            -- OpenQuestLog itself). Do not replace or wrap map pin methods to
-            -- compensate for focused-quest taint: doing so taints area-POI
-            -- tooltip widget execution and poisons secret text measurements.
-            QuestMapFrame_OpenToQuestDetails(self.questID)
-        else
-            QuestLog_OpenToQuest(self.questID)
-        end
+        OpenQuestDetails(self.questID)
     end
 end
 
@@ -398,8 +539,29 @@ local function SyncQuestItemControls()
     end
 end
 
+-- Row tooltip preview frame (created on first hover).
+-- Uses an addon-owned tooltip, never GameTooltip: GameTooltip's widget pools
+-- are shared with Area-POI tooltips, and anything this addon builds there runs
+-- tainted. Plain SetText/AddLine only; never SetHyperlink or other data setters.
+local GetPreviewTooltip, HideRowPreview
+do
+    local previewTooltip
+    GetPreviewTooltip = function()
+        if not previewTooltip then
+            previewTooltip = CreateFrame("GameTooltip", "LunaObjectiveTrackerPreviewTooltip", UIParent,
+                "GameTooltipTemplate")
+        end
+        return previewTooltip
+    end
+    HideRowPreview = function()
+        if previewTooltip then previewTooltip:Hide() end
+    end
+end
+
 local function ReleaseItems()
     local inCombat = InCombatLockdown()
+    -- Rows are reused, so a preview must not outlive the row it describes.
+    HideRowPreview()
     if not inCombat then ReleaseQuestItemButtons() end
     for _, btn in ipairs(itemPool) do
         btn.released = true
@@ -408,6 +570,8 @@ local function ReleaseItems()
         btn.combatRefresh = nil
         btn.lastLiveText = nil
         btn.itemLink = nil
+        btn.progressReserved = nil
+        btn.rowHeight = nil
         btn:Hide()
         btn:SetScript("OnClick", nil)
         btn:SetScript("OnEnter", nil)
@@ -433,6 +597,7 @@ local UPDATE_THROTTLE_DELAY = 0.1
 local SECTION_SPACING = 10
 local ITEM_SPACING = 5
 
+-- Single-step objectives ("0/1") have no meaningful bar, so they report none.
 local function GetObjectiveProgress(objectiveText)
     if not Secret.CanAccessValue(objectiveText) or type(objectiveText) ~= "string" then return 0, false end
     local percentMatch = objectiveText:match("(%d+)%%")
@@ -440,9 +605,24 @@ local function GetObjectiveProgress(objectiveText)
     local current, total = objectiveText:match("(%d+)/(%d+)")
     if current and total then
         current, total = tonumber(current), tonumber(total)
-        if total > 0 then return (current / total) * 100, true end
+        if total > 1 then return (current / total) * 100, true end
     end
     return 0, false
+end
+
+-- Counters win when QuestModel read them this pass; otherwise parse the text.
+local function GetObjectiveRowProgress(objective, text)
+    if objective and objective.freshCounters and type(objective.numFulfilled) == "number"
+        and type(objective.numRequired) == "number" and objective.numRequired > 1 then
+        return objective.numFulfilled / objective.numRequired * 100, true
+    end
+    return GetObjectiveProgress(text)
+end
+
+local DEFAULT_PROGRESS_HEIGHT = 3
+local function GetProgressBarHeight()
+    local height = tonumber(addonTable.db.progressBarHeight) or DEFAULT_PROGRESS_HEIGHT
+    return math.max(2, math.min(12, math.floor(height)))
 end
 
 local function FormatCompletedObjective(text)
@@ -477,12 +657,41 @@ local function GetQuestTypePrefix(questID)
     return ""
 end
 
-local function GetQuestLevelSuffix(questID)
-    if not addonTable.db.showQuestLevel then return "" end
+local function GetQuestLevel(questID)
     local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
     local info = logIndex and C_QuestLog.GetInfo(logIndex)
     local level = info and info.level
-    if type(level) ~= "number" or not Secret.CanAccessValue(level) or level <= 0 then return "" end
+    if type(level) ~= "number" or not Secret.CanAccessValue(level) or level <= 0 then return nil end
+    return level
+end
+
+-- "Low level" matches the grey level colour: the quest is further below the
+-- player than the client's green range (the same rule GetQuestDifficultyColor
+-- uses). The client's own trivial flag is only used when the level is unknown.
+local IsLowLevelQuest
+do
+    local UnitLevel = Secret.WrapQuery(UnitLevel)
+    IsLowLevelQuest = function(questID)
+        local level = GetQuestLevel(questID)
+        local playerLevel = UnitLevel and UnitLevel("player")
+        if level and type(playerLevel) == "number" then
+            local rangeAPI = UnitQuestTrivialLevelRange or GetQuestGreenRange
+            local range
+            if rangeAPI then
+                local ok, value = pcall(rangeAPI, "player")
+                if ok and type(value) == "number" and Secret.CanAccessValue(value) then range = value end
+            end
+            return playerLevel - level > (range or 5)
+        end
+        if C_QuestLog.IsQuestTrivial then return C_QuestLog.IsQuestTrivial(questID) == true end
+        return false
+    end
+end
+
+local function GetQuestLevelSuffix(questID)
+    if not addonTable.db.showQuestLevel then return "" end
+    local level = GetQuestLevel(questID)
+    if not level then return "" end
     local color = GetQuestDifficultyColor and GetQuestDifficultyColor(level)
     local hex = color and string.format("%02x%02x%02x", (color.r or 1) * 255, (color.g or 1) * 255, (color.b or 1) * 255)
         or "aaaaaa"
@@ -496,7 +705,7 @@ end
 
 local function GetWQRewardIcon(questID)
     if not addonTable.db.showWQRewardIcons then return "" end
-    local ok, numRewards = pcall(function() return GetNumQuestLogRewards(questID) end)
+    local ok, numRewards = pcall(function() return RewardAPI.NumRewards(questID) end)
     numRewards = ok and numRewards or 0
     local currencies = {}
     if C_QuestLog.GetQuestRewardCurrencies then
@@ -504,8 +713,8 @@ local function GetWQRewardIcon(questID)
         if cOk and result then currencies = result end
     end
     local goldReward = 0
-    if GetQuestLogRewardMoney then
-        local gOk, result = pcall(GetQuestLogRewardMoney, questID)
+    if RewardAPI.Money then
+        local gOk, result = pcall(RewardAPI.Money, questID)
         if gOk and result then goldReward = result end
     end
     if numRewards > 0 then return "|TInterface\\Minimap\\Tracking\\Banker:0|t " end
@@ -700,10 +909,6 @@ end
 local prevObjectiveState = {}
 local prevQuestComplete = {}
 local tooltipMembers = {}
--- GameTooltip owns widget pools shared with Area-POI tooltips. Any tooltip
--- mutation from addon execution can recycle those frames with this addon's
--- taint, so previews remain disabled until they use an addon-owned tooltip.
-local ENABLE_SHARED_TOOLTIP_PREVIEWS = false
 
 -- Super-track restore
 local savedSuperTrackedQuestID = nil
@@ -1018,6 +1223,183 @@ local function ScheduleUpdateContent()
     end)
 end
 
+-- ============================================================
+-- Row tooltip preview
+-- ============================================================
+-- See GetPreviewTooltip (above ReleaseItems) for why this is addon-owned.
+local function ShowRowPreview(self)
+    local tip = GetPreviewTooltip()
+    if self.questID then
+        tip:SetOwner(self, "ANCHOR_TOPRIGHT", 5, 0)
+        -- Never use tip:SetHyperlink here. Quest and
+        -- achievement hyperlinks may build shared UI-widget frames
+        -- while execution is tainted by this addon. Blizzard later
+        -- reuses those frames for Area-POI tooltips, where secret
+        -- FontString measurements then fail. Plain text does not
+        -- acquire anything from the shared widget pool.
+        local title = C_QuestLog.GetTitleForQuestID(self.questID)
+        if not Secret.CanAccessValue(title) then title = nil end
+        tip:SetText(title or QUEST_LOG or "Quest", 1, 0.82, 0)
+        local objectives = C_QuestLog.GetQuestObjectives(self.questID)
+        if objectives then
+            for _, obj in ipairs(objectives) do
+                if obj.text and Secret.CanAccessValue(obj.text) and obj.text ~= "" then
+                    if obj.finished then
+                        tip:AddLine(obj.text, 0.5, 0.5, 0.5)
+                    else
+                        tip:AddLine(obj.text, 0.8, 0.8, 0.8)
+                    end
+                end
+            end
+        end
+        if IsInGroup() then
+            wipe(tooltipMembers)
+            local maxUnit = IsInRaid() and 40 or 4
+            local prefix = IsInRaid() and "raid" or "party"
+            for i = 1, maxUnit do
+                local unit = prefix .. i
+                if UnitExists(unit) and not UnitIsUnit(unit, "player") then
+                    if C_QuestLog.IsUnitOnQuest(unit, self.questID) then
+                        local name = Secret.SafeUnitName(unit)
+                        if name then
+                            local _, classEn = Secret.SafeUnitClass(unit)
+                            local color = classEn and RAID_CLASS_COLORS[classEn]
+                            local r, g, b = 1, 1, 1
+                            if color then r, g, b = color.r, color.g, color.b end
+                            table.insert(tooltipMembers, { name = name, r = r, g = g, b = b })
+                        end
+                    end
+                end
+            end
+            if #tooltipMembers > 0 then
+                tip:AddLine(" ")
+                tip:AddLine("Party Members on Quest:")
+                for _, m in ipairs(tooltipMembers) do
+                    tip:AddLine(m.name, m.r, m.g, m.b)
+                end
+            end
+        end
+        local showedChain = false
+        if C_CampaignInfo and C_CampaignInfo.GetCampaignID then
+            local campaignID = C_CampaignInfo.GetCampaignID(self.questID)
+            if campaignID and campaignID > 0 then
+                local info = C_CampaignInfo.GetCampaignInfo and
+                    C_CampaignInfo.GetCampaignInfo(campaignID)
+                local chapterIDs = info and info.chapterIDs
+                if chapterIDs and #chapterIDs > 0 then
+                    local currentChapterID = C_CampaignInfo.GetCurrentChapterID and
+                        C_CampaignInfo.GetCurrentChapterID(campaignID)
+                    tip:AddLine(" ")
+                    tip:AddLine(((info and info.name) or "Campaign") .. " Chapters:")
+                    for _, cid in ipairs(chapterIDs) do
+                        local chapter = C_CampaignInfo.GetCampaignChapterInfo and
+                            C_CampaignInfo.GetCampaignChapterInfo(cid)
+                        if chapter and chapter.name then
+                            local r, g, b
+                            if chapter.isComplete then
+                                r, g, b = 0, 1, 0
+                            elseif cid == currentChapterID then
+                                r, g, b = 1, 1, 0
+                            else
+                                r, g, b = 1, 0.2, 0.2
+                            end
+                            tip:AddLine("  " .. chapter.name, r, g, b)
+                        end
+                    end
+                    showedChain = true
+                end
+            end
+        end
+        if not showedChain and C_QuestLine and C_QuestLine.GetQuestLineInfo and C_QuestLine.GetQuestLineQuests then
+            local quMap = GetQuestUiMapID and GetQuestUiMapID(self.questID) or 0
+            local plMap = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player") or 0
+            local mapID = (quMap and quMap > 0) and quMap or plMap
+            local lineInfo = mapID > 0 and C_QuestLine.GetQuestLineInfo(self.questID, mapID) or nil
+            if not lineInfo and plMap > 0 and plMap ~= mapID then
+                lineInfo = C_QuestLine.GetQuestLineInfo(self.questID, plMap)
+            end
+            local lineQuests = lineInfo and lineInfo.questLineID and
+                C_QuestLine.GetQuestLineQuests(lineInfo.questLineID)
+            if lineQuests and #lineQuests > 0 then
+                local currentIdx
+                for i, qID in ipairs(lineQuests) do
+                    if qID == self.questID then
+                        currentIdx = i; break
+                    end
+                end
+                tip:AddLine(" ")
+                tip:AddLine((lineInfo.questLineName or "Quest Line") .. ":")
+                for i, qID in ipairs(lineQuests) do
+                    local title = C_QuestLog.GetTitleForQuestID and C_QuestLog.GetTitleForQuestID(qID)
+                    if (not title or title == "") and C_QuestLog.RequestLoadQuestByID then
+                        C_QuestLog.RequestLoadQuestByID(qID)
+                        title = "Quest " .. qID
+                    end
+                    local isFlaggedDone = C_QuestLog.IsQuestFlaggedCompleted and
+                        C_QuestLog.IsQuestFlaggedCompleted(qID)
+                    local isOn = C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(qID)
+                    local r, g, b
+                    if qID == self.questID or isOn then
+                        r, g, b = 1, 1, 0
+                    elseif isFlaggedDone or (currentIdx and i < currentIdx) then
+                        r, g, b = 0, 1, 0
+                    else
+                        r, g, b = 1, 0.2, 0.2
+                    end
+                    tip:AddLine("  " .. title, r, g, b)
+                end
+            end
+        end
+        tip:Show()
+    elseif self.achieID then
+        tip:SetOwner(self, "ANCHOR_TOPRIGHT", 5, 0)
+        local _, name, _, _, _, _, _, description = GetAchievementInfo(self.achieID)
+        if not Secret.CanAccessValue(name) then name = nil end
+        if not Secret.CanAccessValue(description) then description = nil end
+        tip:SetText(name or ACHIEVEMENTS or "Achievement", 1, 0.82, 0)
+        if description and description ~= "" then
+            tip:AddLine(description, 0.8, 0.8, 0.8, true)
+        end
+        local numCriteria = GetAchievementNumCriteria(self.achieID) or 0
+        for i = 1, numCriteria do
+            local criteria, _, criterionDone = GetAchievementCriteriaInfo(self.achieID, i)
+            if criteria and Secret.CanAccessValue(criteria) and criteria ~= "" then
+                if criterionDone then
+                    tip:AddLine(criteria, 0.5, 1, 0.5)
+                else
+                    tip:AddLine(criteria, 0.8, 0.8, 0.8)
+                end
+            end
+        end
+        tip:Show()
+    elseif self.perksActivityID then
+        tip:SetOwner(self, "ANCHOR_TOPRIGHT", 5, 0)
+        local allActivities = C_PerksActivities.GetPerksActivitiesInfo()
+        if allActivities and allActivities.activities then
+            for _, activity in ipairs(allActivities.activities) do
+                if activity.ID == self.perksActivityID then
+                    tip:AddLine(activity.activityName, 1, 1, 1)
+                    if activity.description and activity.description ~= "" then
+                        tip:AddLine(activity.description, nil, nil, nil, true)
+                    end
+                    if activity.requirementsList and #activity.requirementsList > 0 then
+                        tip:AddLine(" ")
+                        for _, req in ipairs(activity.requirementsList) do
+                            if req.requirementText then
+                                local r, g, b = 1, 1, 1
+                                if req.completed then r, g, b = 0, 1, 0 end
+                                tip:AddLine(req.requirementText, r, g, b)
+                            end
+                        end
+                    end
+                    break
+                end
+            end
+        end
+        tip:Show()
+    end
+end
+
 local function AddLine(text, isHeader, questID, achieID, isObjective, overrideColor, perksActivityID, isMetadata)
     local btn = AcquireItem()
     btn:Show()
@@ -1055,12 +1437,12 @@ local function AddLine(text, isHeader, questID, achieID, isObjective, overrideCo
 
         if questID then
             local section = questID
-            local isCollapsed = addonTable.db.collapsed[section]
+            local isCollapsed = addonTable.charDB.collapsed[section]
 
             btn.ToggleBtn:Show()
             btn.ToggleBtn:SetScript("OnClick", function(self, button)
                 if InCombatLockdown() and button == "LeftButton" then return end
-                addonTable.db.collapsed[section] = not isCollapsed
+                addonTable.charDB.collapsed[section] = not isCollapsed
                 UpdateContent()
             end)
 
@@ -1093,20 +1475,13 @@ local function AddLine(text, isHeader, questID, achieID, isObjective, overrideCo
             btn.Text:SetPoint("TOPLEFT", 20, -2)
             btn:EnableMouse(false)
 
-            if btn.isSuperTrackedObjective then
-                local progress, hasProgress = GetObjectiveProgress(text)
-                if hasProgress and progress < 100 then
-                    btn.ProgressBar:SetValue(progress)
-                    btn.ProgressBar:Show()
-                end
-            end
-
             local textHeight = SafeTextMeasurement(btn.Text:GetStringHeight(), currentSize)
             local lineHeight = math.max(textHeight, currentSize)
             -- Reserve the measured space out of combat. Combat text changes
             -- clip within this rectangle instead of overlapping adjacent rows.
             btn.Text:SetHeight(lineHeight)
-            btn:SetHeight(lineHeight + 2)
+            btn.rowHeight = lineHeight + 2
+            btn:SetHeight(btn.rowHeight)
             ucState.yOffset = ucState.yOffset - (lineHeight + ucState.questPadding)
         else
             local currentSize = ucState.questNameSize
@@ -1165,183 +1540,9 @@ local function AddLine(text, isHeader, questID, achieID, isObjective, overrideCo
                 if btn.ItemBtn and not InCombatLockdown() then btn.ItemBtn:Hide() end
             end
 
-            if ENABLE_SHARED_TOOLTIP_PREVIEWS and addonTable.db.showTooltipPreview
-                and (questID or achieID or perksActivityID) then
-                btn:SetScript("OnEnter", function(self)
-                    if GameTooltip:IsForbidden() then return end
-                    if self.questID then
-                        GameTooltip:SetOwner(self, "ANCHOR_TOPRIGHT", 5, 0)
-                        -- Never use GameTooltip:SetHyperlink here. Quest and
-                        -- achievement hyperlinks may build shared UI-widget frames
-                        -- while execution is tainted by this addon. Blizzard later
-                        -- reuses those frames for Area-POI tooltips, where secret
-                        -- FontString measurements then fail. Plain text does not
-                        -- acquire anything from the shared widget pool.
-                        local title = C_QuestLog.GetTitleForQuestID(self.questID)
-                        if not Secret.CanAccessValue(title) then title = nil end
-                        GameTooltip:SetText(title or QUEST_LOG or "Quest", 1, 0.82, 0)
-                        local objectives = C_QuestLog.GetQuestObjectives(self.questID)
-                        if objectives then
-                            for _, obj in ipairs(objectives) do
-                                if obj.text and Secret.CanAccessValue(obj.text) and obj.text ~= "" then
-                                    if obj.finished then
-                                        GameTooltip:AddLine(obj.text, 0.5, 0.5, 0.5)
-                                    else
-                                        GameTooltip:AddLine(obj.text, 0.8, 0.8, 0.8)
-                                    end
-                                end
-                            end
-                        end
-                        if IsInGroup() then
-                            wipe(tooltipMembers)
-                            local maxUnit = IsInRaid() and 40 or 4
-                            local prefix = IsInRaid() and "raid" or "party"
-                            for i = 1, maxUnit do
-                                local unit = prefix .. i
-                                if UnitExists(unit) and not UnitIsUnit(unit, "player") then
-                                    if C_QuestLog.IsUnitOnQuest(unit, self.questID) then
-                                        local name = Secret.SafeUnitName(unit)
-                                        if name then
-                                            local _, classEn = Secret.SafeUnitClass(unit)
-                                            local color = classEn and RAID_CLASS_COLORS[classEn]
-                                            local r, g, b = 1, 1, 1
-                                            if color then r, g, b = color.r, color.g, color.b end
-                                            table.insert(tooltipMembers, { name = name, r = r, g = g, b = b })
-                                        end
-                                    end
-                                end
-                            end
-                            if #tooltipMembers > 0 then
-                                GameTooltip:AddLine(" ")
-                                GameTooltip:AddLine("Party Members on Quest:")
-                                for _, m in ipairs(tooltipMembers) do
-                                    GameTooltip:AddLine(m.name, m.r, m.g, m.b)
-                                end
-                            end
-                        end
-                        local showedChain = false
-                        if C_CampaignInfo and C_CampaignInfo.GetCampaignID then
-                            local campaignID = C_CampaignInfo.GetCampaignID(self.questID)
-                            if campaignID and campaignID > 0 then
-                                local info = C_CampaignInfo.GetCampaignInfo and
-                                    C_CampaignInfo.GetCampaignInfo(campaignID)
-                                local chapterIDs = info and info.chapterIDs
-                                if chapterIDs and #chapterIDs > 0 then
-                                    local currentChapterID = C_CampaignInfo.GetCurrentChapterID and
-                                        C_CampaignInfo.GetCurrentChapterID(campaignID)
-                                    GameTooltip:AddLine(" ")
-                                    GameTooltip:AddLine(((info and info.name) or "Campaign") .. " Chapters:")
-                                    for _, cid in ipairs(chapterIDs) do
-                                        local chapter = C_CampaignInfo.GetCampaignChapterInfo and
-                                            C_CampaignInfo.GetCampaignChapterInfo(cid)
-                                        if chapter and chapter.name then
-                                            local r, g, b
-                                            if chapter.isComplete then
-                                                r, g, b = 0, 1, 0
-                                            elseif cid == currentChapterID then
-                                                r, g, b = 1, 1, 0
-                                            else
-                                                r, g, b = 1, 0.2, 0.2
-                                            end
-                                            GameTooltip:AddLine("  " .. chapter.name, r, g, b)
-                                        end
-                                    end
-                                    showedChain = true
-                                end
-                            end
-                        end
-                        if not showedChain and C_QuestLine and C_QuestLine.GetQuestLineInfo and C_QuestLine.GetQuestLineQuests then
-                            local quMap = GetQuestUiMapID and GetQuestUiMapID(self.questID) or 0
-                            local plMap = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player") or 0
-                            local mapID = (quMap and quMap > 0) and quMap or plMap
-                            local lineInfo = mapID > 0 and C_QuestLine.GetQuestLineInfo(self.questID, mapID) or nil
-                            if not lineInfo and plMap > 0 and plMap ~= mapID then
-                                lineInfo = C_QuestLine.GetQuestLineInfo(self.questID, plMap)
-                            end
-                            local lineQuests = lineInfo and lineInfo.questLineID and
-                                C_QuestLine.GetQuestLineQuests(lineInfo.questLineID)
-                            if lineQuests and #lineQuests > 0 then
-                                local currentIdx
-                                for i, qID in ipairs(lineQuests) do
-                                    if qID == self.questID then
-                                        currentIdx = i; break
-                                    end
-                                end
-                                GameTooltip:AddLine(" ")
-                                GameTooltip:AddLine((lineInfo.questLineName or "Quest Line") .. ":")
-                                for i, qID in ipairs(lineQuests) do
-                                    local title = C_QuestLog.GetTitleForQuestID and C_QuestLog.GetTitleForQuestID(qID)
-                                    if (not title or title == "") and C_QuestLog.RequestLoadQuestByID then
-                                        C_QuestLog.RequestLoadQuestByID(qID)
-                                        title = "Quest " .. qID
-                                    end
-                                    local isFlaggedDone = C_QuestLog.IsQuestFlaggedCompleted and
-                                        C_QuestLog.IsQuestFlaggedCompleted(qID)
-                                    local isOn = C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(qID)
-                                    local r, g, b
-                                    if qID == self.questID or isOn then
-                                        r, g, b = 1, 1, 0
-                                    elseif isFlaggedDone or (currentIdx and i < currentIdx) then
-                                        r, g, b = 0, 1, 0
-                                    else
-                                        r, g, b = 1, 0.2, 0.2
-                                    end
-                                    GameTooltip:AddLine("  " .. title, r, g, b)
-                                end
-                            end
-                        end
-                        GameTooltip:Show()
-                    elseif self.achieID then
-                        GameTooltip:SetOwner(self, "ANCHOR_TOPRIGHT", 5, 0)
-                        local _, name, _, _, _, _, _, description = GetAchievementInfo(self.achieID)
-                        if not Secret.CanAccessValue(name) then name = nil end
-                        if not Secret.CanAccessValue(description) then description = nil end
-                        GameTooltip:SetText(name or ACHIEVEMENTS or "Achievement", 1, 0.82, 0)
-                        if description and description ~= "" then
-                            GameTooltip:AddLine(description, 0.8, 0.8, 0.8, true)
-                        end
-                        local numCriteria = GetAchievementNumCriteria(self.achieID) or 0
-                        for i = 1, numCriteria do
-                            local criteria, _, criterionDone = GetAchievementCriteriaInfo(self.achieID, i)
-                            if criteria and Secret.CanAccessValue(criteria) and criteria ~= "" then
-                                if criterionDone then
-                                    GameTooltip:AddLine(criteria, 0.5, 1, 0.5)
-                                else
-                                    GameTooltip:AddLine(criteria, 0.8, 0.8, 0.8)
-                                end
-                            end
-                        end
-                        GameTooltip:Show()
-                    elseif self.perksActivityID then
-                        GameTooltip:SetOwner(self, "ANCHOR_TOPRIGHT", 5, 0)
-                        local allActivities = C_PerksActivities.GetPerksActivitiesInfo()
-                        if allActivities and allActivities.activities then
-                            for _, activity in ipairs(allActivities.activities) do
-                                if activity.ID == self.perksActivityID then
-                                    GameTooltip:AddLine(activity.activityName, 1, 1, 1)
-                                    if activity.description and activity.description ~= "" then
-                                        GameTooltip:AddLine(activity.description, nil, nil, nil, true)
-                                    end
-                                    if activity.requirementsList and #activity.requirementsList > 0 then
-                                        GameTooltip:AddLine(" ")
-                                        for _, req in ipairs(activity.requirementsList) do
-                                            if req.requirementText then
-                                                local r, g, b = 1, 1, 1
-                                                if req.completed then r, g, b = 0, 1, 0 end
-                                                GameTooltip:AddLine(req.requirementText, r, g, b)
-                                            end
-                                        end
-                                    end
-                                    break
-                                end
-                            end
-                        end
-                        GameTooltip:Show()
-                    end
-                end)
-                btn:SetScript("OnLeave", function()
-                    if not GameTooltip:IsForbidden() then GameTooltip:Hide() end
-                end)
+            if addonTable.db.showTooltipPreview and (questID or achieID or perksActivityID) then
+                btn:SetScript("OnEnter", ShowRowPreview)
+                btn:SetScript("OnLeave", HideRowPreview)
             else
                 btn:SetScript("OnEnter", nil)
                 btn:SetScript("OnLeave", nil)
@@ -1354,6 +1555,53 @@ local function AddLine(text, isHeader, questID, achieID, isObjective, overrideCo
         end
     end
     return btn
+end
+
+-- ============================================================
+-- Quest objectives and progress bars
+-- ============================================================
+local AddQuestObjectives
+do
+    local function AnchorProgressBar(bar, row, y)
+        bar:ClearAllPoints()
+        bar:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 19, y)
+        bar:SetPoint("BOTTOMRIGHT", row, "BOTTOMRIGHT", -25, y)
+    end
+
+    -- Render-time only (never in combat). A shown bar gets its own space under the
+    -- text so taller bars never overlap the next row. Rows without reserved space
+    -- keep the old thin overlay position for bars that appear later in combat.
+    local function ShowObjectiveProgress(row, objective)
+        local bar, height = row.ProgressBar, GetProgressBarHeight()
+        bar:SetHeight(height)
+        local eligible = addonTable.db.showAllObjectiveProgress or row.isSuperTrackedObjective
+        local progress, hasProgress = GetObjectiveRowProgress(objective, objective.text)
+        if eligible and hasProgress and not objective.finished and progress < 100 then
+            AnchorProgressBar(bar, row, 1)
+            bar:SetValue(math.max(0, progress))
+            bar:Show()
+            row.progressReserved = true
+            row:SetHeight((row.rowHeight or 0) + height + 1)
+            ucState.yOffset = ucState.yOffset - (height + 1)
+        else
+            AnchorProgressBar(bar, row, -2)
+        end
+    end
+
+    AddQuestObjectives = function(questID)
+        local objectives = C_QuestLog.GetQuestObjectives(questID)
+        if not objectives then return end
+        local hideCompleted = addonTable.db.hideCompletedSubtasks
+        for objectiveIndex, objective in ipairs(objectives) do
+            local text = objective.text
+            if not (objective.finished and hideCompleted) and text and text ~= "" then
+                if objective.finished then text = FormatCompletedObjective(text) end
+                local row = AddLine(text, false, questID, nil, true)
+                row.objectiveIndex = objectiveIndex
+                ShowObjectiveProgress(row, objective)
+            end
+        end
+    end
 end
 
 -- ============================================================
@@ -1382,31 +1630,35 @@ local function GetFactionNameByID(factionID)
     return "Faction " .. factionID
 end
 
--- Selects the quest briefly (the API reads the selected quest), so this only
--- runs out of combat; results are cached because rewards never change.
-local function ReadQuestReputations(questID)
+-- Several reward APIs read the quest selected in the quest log (on Forever
+-- they ignore any questID argument). Select the quest briefly, run reader and
+-- restore the previous selection. Out of combat only; callers cache results
+-- because rewards never change. Returns nil if the reader errors.
+local function WithSelectedQuest(questID, reader)
     local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
-    if not logIndex or logIndex == 0 then return nil end
+    if not logIndex or logIndex == 0 or not C_QuestLog.SetSelectedQuest then return nil end
     local previous = C_QuestLog.GetSelectedQuest and C_QuestLog.GetSelectedQuest()
     local switched = previous ~= questID
     if switched then C_QuestLog.SetSelectedQuest(questID) end
-    local parts = {}
-    local ok = pcall(function()
-        local num = GetNumQuestLogRewardFactions()
-        if type(num) ~= "number" or not Secret.CanAccessValue(num) then return end
-        for i = 1, math.min(num, REP_MAX_ENTRIES) do
-            local factionID, value = GetQuestLogRewardFactionInfo(i)
-            if type(factionID) == "number" and type(value) == "number"
-                and Secret.CanAccessValue(factionID) and Secret.CanAccessValue(value)
-                and factionID > 0 and value ~= 0 then
-                local amount = math.floor(value / REP_VALUE_DIVISOR + 0.5)
-                local color = amount < 0 and "FFFF6666" or "FF66CC66"
-                parts[#parts + 1] = string.format("|c%s%+d|r %s", color, amount, GetFactionNameByID(factionID))
-            end
-        end
-    end)
+    local ok, result = pcall(reader, questID)
     if switched and previous and previous ~= 0 then C_QuestLog.SetSelectedQuest(previous) end
-    if not ok then return nil end
+    if ok then return result end
+end
+
+local function ReadQuestReputations()
+    local parts = {}
+    local num = GetNumQuestLogRewardFactions()
+    if type(num) ~= "number" or not Secret.CanAccessValue(num) then return "" end
+    for i = 1, math.min(num, REP_MAX_ENTRIES) do
+        local factionID, value = GetQuestLogRewardFactionInfo(i)
+        if type(factionID) == "number" and type(value) == "number"
+            and Secret.CanAccessValue(factionID) and Secret.CanAccessValue(value)
+            and factionID > 0 and value ~= 0 then
+            local amount = math.floor(value / REP_VALUE_DIVISOR + 0.5)
+            local color = amount < 0 and "FFFF6666" or "FF66CC66"
+            parts[#parts + 1] = string.format("|c%s%+d|r %s", color, amount, GetFactionNameByID(factionID))
+        end
+    end
     return table.concat(parts, ", ")
 end
 
@@ -1418,10 +1670,58 @@ local function GetQuestRepString(questID)
     local entry = repCache[questID]
     if entry and (entry.text ~= "" or GetTime() - entry.time < REP_RECHECK_EMPTY) then return entry.text end
     if InCombatLockdown() then return entry and entry.text or "" end
-    local text = ReadQuestReputations(questID)
-    if text == nil then return "" end
+    -- A failed read is cached as empty too, so it isn't re-selected every render.
+    local text = WithSelectedQuest(questID, ReadQuestReputations) or ""
     repCache[questID] = { text = text, time = GetTime() }
     return text
+end
+
+-- ============================================================
+-- Reward icons for regular quests
+-- ============================================================
+-- Shows the first reward item's own icon (then a choice item, then currency,
+-- then gold). The questID is passed for Retail; Forever reads the selection.
+local rewardIconCache = {}
+local GetQuestRewardIcon
+do
+    local function TextureIcon(texture)
+        if (type(texture) == "number" or type(texture) == "string") and texture ~= "" and texture ~= 0 then
+            return "|T" .. texture .. ":0|t "
+        end
+    end
+
+    local function ReadQuestRewardIcon(questID)
+        if RewardAPI.RewardInfo and RewardAPI.NumRewards and (RewardAPI.NumRewards(questID) or 0) > 0 then
+            local icon = TextureIcon(select(2, RewardAPI.RewardInfo(1, questID)))
+            if icon then return icon end
+        end
+        if RewardAPI.ChoiceInfo and RewardAPI.NumChoices and (RewardAPI.NumChoices(questID) or 0) > 0 then
+            local icon = TextureIcon(select(2, RewardAPI.ChoiceInfo(1)))
+            if icon then return icon end
+        end
+        if C_QuestLog.GetQuestRewardCurrencies then
+            local currencies = C_QuestLog.GetQuestRewardCurrencies(questID)
+            local first = type(currencies) == "table" and currencies[1]
+            if first then return TextureIcon(first.texture) or "|TInterface\\Minimap\\Tracking\\Auctioneer:0|t " end
+        elseif RewardAPI.CurrencyInfo and RewardAPI.NumCurrencies and (RewardAPI.NumCurrencies() or 0) > 0 then
+            return TextureIcon(select(2, RewardAPI.CurrencyInfo(1)))
+                or "|TInterface\\Minimap\\Tracking\\Auctioneer:0|t "
+        end
+        if RewardAPI.Money and (RewardAPI.Money(questID) or 0) > 0 then return "|TInterface\\MoneyFrame\\UI-GoldIcon:0|t " end
+        return ""
+    end
+
+    GetQuestRewardIcon = function(questID)
+        if not addonTable.db.showQuestRewardIcons then return "" end
+        local entry = rewardIconCache[questID]
+        -- Empty results are rechecked later: reward data can arrive after the quest.
+        if entry and (entry.text ~= "" or GetTime() - entry.time < REP_RECHECK_EMPTY) then return entry.text end
+        if InCombatLockdown() then return entry and entry.text or "" end
+        -- A failed read is cached as empty too, so it isn't re-selected every render.
+        local text = WithSelectedQuest(questID, ReadQuestRewardIcon) or ""
+        rewardIconCache[questID] = { text = text, time = GetTime() }
+        return text
+    end
 end
 
 -- Metadata stays separate from the title so long quest names wrap cleanly.
@@ -1460,8 +1760,7 @@ end
 -- A quest is listed when its zone passes the zone chip and its zone, title or
 -- objective text contains every search term. Results are cached per pass.
 local zoneNameCache, filterResultCache = {}, {}
-local zoneChipCounts = {}
-local filterBarData = { all = 0, here = 0, hereName = "", zones = {} }
+local filterBarData = { all = 0, here = 0, done = 0, low = 0, hereName = "" }
 
 local function GetQuestZoneName(questID)
     local cached = zoneNameCache[questID]
@@ -1490,13 +1789,21 @@ local function MatchesSearch(questID, zoneName)
     return Filter.Matches(parts)
 end
 
+-- The "Completed" and "Low level" chips filter on quest status, not zone.
+local function PassesStatusFilter(questID)
+    local mode = Filter.GetZoneMode()
+    if mode == "done" then return C_QuestLog.IsComplete(questID) == true end
+    if mode == "low" then return IsLowLevelQuest(questID) end
+    return true
+end
+
 local function QuestPassesFilter(questID)
     if not Filter.IsActive() then return true end
     local cached = filterResultCache[questID]
     if cached ~= nil then return cached end
     local zoneName = GetQuestZoneName(questID)
-    local pass = Filter.ZoneMatches(zoneName, ucState.hereNames) and MatchesSearch(questID, zoneName) or false
-    if pass and Filter.GetZoneMode() == "done" and not C_QuestLog.IsComplete(questID) then pass = false end
+    local pass = Filter.ZoneMatches(zoneName, ucState.hereNames) and PassesStatusFilter(questID)
+        and MatchesSearch(questID, zoneName) or false
     filterResultCache[questID] = pass
     return pass
 end
@@ -1505,15 +1812,14 @@ end
 local function WorldQuestPassesFilter(questID)
     if not Filter.IsActive() then return true end
     local zoneName = ucState.hereZone or ""
-    if Filter.GetZoneMode() == "done" and not C_QuestLog.IsComplete(questID) then return false end
-    return Filter.ZoneMatches(zoneName, ucState.hereNames) and MatchesSearch(questID, zoneName) or false
+    return Filter.ZoneMatches(zoneName, ucState.hereNames) and PassesStatusFilter(questID)
+        and MatchesSearch(questID, zoneName) or false
 end
 
--- Feeds the chip strip: counts honour the search text but not the zone chip.
+-- Feeds the chip strip: counts honour the search text but not the selected chip.
 local function CollectFilterBarData()
     local data = filterBarData
-    data.all, data.here, data.done, data.hereName = 0, 0, 0, ucState.hereZone or ""
-    wipe(zoneChipCounts); wipe(data.zones)
+    data.all, data.here, data.done, data.low, data.hereName = 0, 0, 0, 0, ucState.hereZone or ""
     local seen = {}
     for i = 1, #trackerQuests do
         local questID = trackerQuests[i]
@@ -1523,16 +1829,11 @@ local function CollectFilterBarData()
             if MatchesSearch(questID, zoneName) then
                 data.all = data.all + 1
                 if C_QuestLog.IsComplete(questID) then data.done = data.done + 1 end
-                if ucState.hereNames[zoneName:lower()] then
-                    data.here = data.here + 1
-                else
-                    zoneChipCounts[zoneName] = (zoneChipCounts[zoneName] or 0) + 1
-                end
+                if IsLowLevelQuest(questID) then data.low = data.low + 1 end
+                if ucState.hereNames[zoneName:lower()] then data.here = data.here + 1 end
             end
         end
     end
-    for name, count in pairs(zoneChipCounts) do data.zones[#data.zones + 1] = { name = name, count = count } end
-    table.sort(data.zones, function(a, c) return a.name < c.name end)
     return data
 end
 
@@ -1999,18 +2300,7 @@ local function RenderSingleWQ(questID, superTrackedQuestID)
             AddQuestMetadata(questID, true)
             displayedIDs[questID] = true
             AddTimerLine(questID)
-            local objectives = C_QuestLog.GetQuestObjectives(questID)
-            if objectives then
-                for objectiveIndex, obj in ipairs(objectives) do
-                    if not (obj.finished and addonTable.db.hideCompletedSubtasks) then
-                        local objText = obj.text
-                        if objText and objText ~= "" then
-                            if obj.finished then objText = FormatCompletedObjective(objText) end
-                            AddLine(objText, false, questID, nil, true).objectiveIndex = objectiveIndex
-                        end
-                    end
-                end
-            end
+            AddQuestObjectives(questID)
             ucState.yOffset = ucState.yOffset - ITEM_SPACING
         end
     end
@@ -2082,7 +2372,7 @@ local function RenderWorldQuests()
     if hasWQs then
         local wqCount = #activeWQs + #otherWQs
         AddLine("World Quests (" .. wqCount .. ")", true, "worldQuests")
-        if addonTable.db.collapsed["worldQuests"] then
+        if addonTable.charDB.collapsed["worldQuests"] then
             ucState.yOffset = ucState.yOffset - ITEM_SPACING
             return
         end
@@ -2093,6 +2383,105 @@ local function RenderWorldQuests()
         for _, questID in ipairs(otherWQs) do RenderSingleWQ(questID, superTrackedQuestID) end
         ucState.yOffset = ucState.yOffset - SECTION_SPACING
     end
+end
+
+-- Row and group-header renderers shared by the Quests section and the Favorites
+-- group. Rendering a quest marks it in displayedIDs, so whichever renders first
+-- owns it and every later section skips it.
+local function BuildQuestRenderers(superTrackedQuestID)
+            local function RenderSingleQuest(questID, extraIndent)
+                if extraIndent then ucState.indent = extraIndent end
+                local title = C_QuestLog.GetTitleForQuestID(questID)
+                if title then
+                    ucState.filterMatches = ucState.filterMatches + 1
+                    title = GetQuestRewardIcon(questID) .. GetQuestTypePrefix(questID) .. title
+                        .. GetQuestLevelSuffix(questID) .. GetUntrackedSuffix(questID)
+                    local color = nil
+                    if questID == superTrackedQuestID then
+                        color = addonTable.db.activeQuestColor
+                    else
+                        color = GetCampaignColor(questID)
+                    end
+                    AddLine(title, false, questID, nil, false, color)
+                    AddQuestMetadata(questID, false)
+                    displayedIDs[questID] = true
+                    AddTimerLine(questID)
+                    AddQuestObjectives(questID)
+                    if C_QuestLog.IsComplete(questID) then
+                        local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
+                        local isAutoComplete = false
+                        if logIndex then
+                            local info = C_QuestLog.GetInfo(logIndex)
+                            if info then isAutoComplete = info.isAutoComplete or false end
+                            if not isAutoComplete and GetQuestLogIsAutoComplete then
+                                isAutoComplete = GetQuestLogIsAutoComplete(logIndex) == 1
+                            end
+                        end
+                        if isAutoComplete then
+                            local completeBtn = AddLine("|cFFFFD100Click to complete quest|r", false, questID, nil, true)
+                            if completeBtn then
+                                completeBtn:EnableMouse(true)
+                                local qid = questID
+                                completeBtn:SetScript("OnClick", function(self, button)
+                                    if button == "LeftButton" and not InCombatLockdown() then
+                                        ShowQuestComplete(qid)
+                                    end
+                                end)
+                            end
+                        end
+                    end
+                    ucState.yOffset = ucState.yOffset - ITEM_SPACING
+                end
+                if extraIndent then ucState.indent = 0 end
+            end
+
+            local function RenderGroupHeader(groupKey, label, quests, colorR, colorG, colorB, opts)
+                local isCollapsed = addonTable.charDB.collapsed[groupKey]
+                if opts and opts.zone and isCollapsed == nil then
+                    -- Untouched zone groups: only the current zone starts open (a
+                    -- zone picked with a chip is always open, or it would look empty).
+                    isCollapsed = not (opts.isHere or Filter.GetZoneMode() ~= "all")
+                end
+                -- Searching expands everything so matches are never hidden.
+                local forceOpen = Filter.IsSearching()
+                if forceOpen then isCollapsed = false end
+                local btn = AcquireItem()
+                btn:Show()
+                btn.questID = nil; btn.achieID = nil
+                btn:SetScript("OnClick", nil)
+                btn:SetWidth(ucState.width)
+                btn:SetPoint("TOPLEFT", 0, ucState.yOffset)
+                btn.Text:SetFont(ucState.questNameFont, ucState.questNameSize, "")
+                local headerText = label .. " (" .. #quests .. ")"
+                if isCollapsed and opts and opts.zone then headerText = headerText .. ZoneSummary(quests) end
+                btn.Text:SetText(headerText)
+                btn.Text:SetTextColor(colorR, colorG, colorB)
+                btn.Icon:Hide()
+                btn.Text:ClearAllPoints()
+                btn.Text:SetPoint("TOPLEFT", 8, -2)
+                btn.Text:SetPoint("TOPRIGHT", -26, -2)
+                btn:EnableMouse(false)
+                btn:SetScript("OnEnter", nil); btn:SetScript("OnLeave", nil)
+                if btn.ItemBtn and not InCombatLockdown() then btn.ItemBtn:Hide() end
+                if forceOpen then btn.ToggleBtn:Hide() else btn.ToggleBtn:Show() end
+                btn.ToggleBtn:SetScript("OnClick", function(self, button)
+                    if InCombatLockdown() and button == "LeftButton" then return end
+                    addonTable.charDB.collapsed[groupKey] = not isCollapsed
+                    UpdateContent()
+                end)
+                btn.ToggleBtn.Text:SetText(isCollapsed and "+" or "-")
+                btn.ToggleBtn:ClearAllPoints()
+                btn.ToggleBtn:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
+                local gh = SafeTextMeasurement(btn.Text:GetStringHeight(), ucState.questNameSize)
+                local gLineH = (gh and gh > 0) and gh or ucState.questNameSize
+                btn:SetHeight(gLineH + 4)
+                ucState.yOffset = ucState.yOffset - (gLineH + 4)
+                if not isCollapsed then
+                    for _, questID in ipairs(quests) do RenderSingleQuest(questID, 10) end
+                end
+                ucState.yOffset = ucState.yOffset - ITEM_SPACING
+            end
+    return RenderSingleQuest, RenderGroupHeader
 end
 
 local function RenderQuests()
@@ -2114,24 +2503,13 @@ local function RenderQuests()
     end
     if #hiddenTaskQuests > 0 and not Filter.IsActive() then
         AddLine("Temporary Objectives", true, "tempObjectives")
-        if not addonTable.db.collapsed["tempObjectives"] then
+        if not addonTable.charDB.collapsed["tempObjectives"] then
             for _, questID in ipairs(hiddenTaskQuests) do
                 local title = C_QuestLog.GetTitleForQuestID(questID)
                 if title then
                     AddLine(title, false, questID, nil, false)
                     displayedIDs[questID] = true
-                    local objectives = C_QuestLog.GetQuestObjectives(questID)
-                    if objectives then
-                        for objectiveIndex, obj in ipairs(objectives) do
-                            if not (obj.finished and addonTable.db.hideCompletedSubtasks) then
-                                local objText = obj.text
-                                if objText and objText ~= "" then
-                                    if obj.finished then objText = FormatCompletedObjective(objText) end
-                                    AddLine(objText, false, questID, nil, true).objectiveIndex = objectiveIndex
-                                end
-                            end
-                        end
-                    end
+                    AddQuestObjectives(questID)
                     ucState.yOffset = ucState.yOffset - ITEM_SPACING
                 end
             end
@@ -2168,113 +2546,12 @@ local function RenderQuests()
 
         if #filteredIndices > 0 then
             AddLine("Quests (" .. #filteredIndices .. ")", true, "quests")
-            if addonTable.db.collapsed["quests"] then
+            if addonTable.charDB.collapsed["quests"] then
                 ucState.yOffset = ucState.yOffset - ITEM_SPACING
                 return
             end
 
-            local function RenderSingleQuest(questID, extraIndent)
-                if extraIndent then ucState.indent = extraIndent end
-                local title = C_QuestLog.GetTitleForQuestID(questID)
-                if title then
-                    ucState.filterMatches = ucState.filterMatches + 1
-                    title = GetQuestTypePrefix(questID) .. title .. GetQuestLevelSuffix(questID) .. GetUntrackedSuffix(questID)
-                    local color = nil
-                    if questID == superTrackedQuestID then
-                        color = addonTable.db.activeQuestColor
-                    else
-                        color = GetCampaignColor(questID)
-                    end
-                    AddLine(title, false, questID, nil, false, color)
-                    AddQuestMetadata(questID, false)
-                    displayedIDs[questID] = true
-                    AddTimerLine(questID)
-                    local objectives = C_QuestLog.GetQuestObjectives(questID)
-                    if objectives then
-                        for objectiveIndex, obj in ipairs(objectives) do
-                            if not (obj.finished and addonTable.db.hideCompletedSubtasks) then
-                                local objText = obj.text
-                                if objText and objText ~= "" then
-                                    if obj.finished then objText = FormatCompletedObjective(objText) end
-                                    AddLine(objText, false, questID, nil, true).objectiveIndex = objectiveIndex
-                                end
-                            end
-                        end
-                    end
-                    if C_QuestLog.IsComplete(questID) then
-                        local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
-                        local isAutoComplete = false
-                        if logIndex then
-                            local info = C_QuestLog.GetInfo(logIndex)
-                            if info then isAutoComplete = info.isAutoComplete or false end
-                            if not isAutoComplete and GetQuestLogIsAutoComplete then
-                                isAutoComplete = GetQuestLogIsAutoComplete(logIndex) == 1
-                            end
-                        end
-                        if isAutoComplete then
-                            local completeBtn = AddLine("|cFFFFD100Click to complete quest|r", false, questID, nil, true)
-                            if completeBtn then
-                                completeBtn:EnableMouse(true)
-                                local qid = questID
-                                completeBtn:SetScript("OnClick", function(self, button)
-                                    if button == "LeftButton" and not InCombatLockdown() then
-                                        ShowQuestComplete(qid)
-                                    end
-                                end)
-                            end
-                        end
-                    end
-                    ucState.yOffset = ucState.yOffset - ITEM_SPACING
-                end
-                if extraIndent then ucState.indent = 0 end
-            end
-
-            local function RenderGroupHeader(groupKey, label, quests, colorR, colorG, colorB, opts)
-                local isCollapsed = addonTable.db.collapsed[groupKey]
-                if opts and opts.zone and isCollapsed == nil then
-                    -- Untouched zone groups: only the current zone starts open (a
-                    -- zone picked with a chip is always open, or it would look empty).
-                    isCollapsed = not (opts.isHere or Filter.GetZoneMode() ~= "all")
-                end
-                -- Searching expands everything so matches are never hidden.
-                local forceOpen = Filter.IsSearching()
-                if forceOpen then isCollapsed = false end
-                local btn = AcquireItem()
-                btn:Show()
-                btn.questID = nil; btn.achieID = nil
-                btn:SetScript("OnClick", nil)
-                btn:SetWidth(ucState.width)
-                btn:SetPoint("TOPLEFT", 0, ucState.yOffset)
-                btn.Text:SetFont(ucState.questNameFont, ucState.questNameSize, "")
-                local headerText = label .. " (" .. #quests .. ")"
-                if isCollapsed and opts and opts.zone then headerText = headerText .. ZoneSummary(quests) end
-                btn.Text:SetText(headerText)
-                btn.Text:SetTextColor(colorR, colorG, colorB)
-                btn.Icon:Hide()
-                btn.Text:ClearAllPoints()
-                btn.Text:SetPoint("TOPLEFT", 8, -2)
-                btn.Text:SetPoint("TOPRIGHT", -26, -2)
-                btn:EnableMouse(false)
-                btn:SetScript("OnEnter", nil); btn:SetScript("OnLeave", nil)
-                if btn.ItemBtn and not InCombatLockdown() then btn.ItemBtn:Hide() end
-                if forceOpen then btn.ToggleBtn:Hide() else btn.ToggleBtn:Show() end
-                btn.ToggleBtn:SetScript("OnClick", function(self, button)
-                    if InCombatLockdown() and button == "LeftButton" then return end
-                    addonTable.db.collapsed[groupKey] = not isCollapsed
-                    UpdateContent()
-                end)
-                btn.ToggleBtn.Text:SetText(isCollapsed and "+" or "-")
-                btn.ToggleBtn:ClearAllPoints()
-                btn.ToggleBtn:SetPoint("TOPRIGHT", btn, "TOPRIGHT", 0, 0)
-                local gh = SafeTextMeasurement(btn.Text:GetStringHeight(), ucState.questNameSize)
-                local gLineH = (gh and gh > 0) and gh or ucState.questNameSize
-                btn:SetHeight(gLineH + 4)
-                ucState.yOffset = ucState.yOffset - (gLineH + 4)
-                if not isCollapsed then
-                    for _, questID in ipairs(quests) do RenderSingleQuest(questID, 10) end
-                end
-                ucState.yOffset = ucState.yOffset - ITEM_SPACING
-            end
+            local RenderSingleQuest, RenderGroupHeader = BuildQuestRenderers(superTrackedQuestID)
 
             local function RenderFlatQuests(indices)
                 for _, i in ipairs(indices) do
@@ -2375,7 +2652,7 @@ local function RenderScenarios()
             string.format(" |cFFAAAAAA(%d/%d)|r", scenarioInfo.currentStage or 1, scenarioInfo.numStages)
     end
     AddLine(headerText, true, "scenario")
-    if addonTable.db.collapsed["scenario"] then
+    if addonTable.charDB.collapsed["scenario"] then
         ucState.yOffset = ucState.yOffset - ITEM_SPACING
         return
     end
@@ -2537,7 +2814,7 @@ local function RenderAchievements()
     end
     if #validAchievements > 0 then
         AddLine("Achievements", true, "achievements")
-        if addonTable.db.collapsed["achievements"] then
+        if addonTable.charDB.collapsed["achievements"] then
             ucState.yOffset = ucState.yOffset - ITEM_SPACING
             return
         end
@@ -2633,7 +2910,7 @@ local function RenderTravelersLog()
     end
     if renderCount == 0 then return end
     AddLine("Traveler's Log (" .. renderCount .. ")", true, "travelersLog")
-    if addonTable.db.collapsed["travelersLog"] then
+    if addonTable.charDB.collapsed["travelersLog"] then
         ucState.yOffset = ucState.yOffset - ITEM_SPACING
         return
     end
@@ -2721,7 +2998,7 @@ local function RenderCampaignQuests()
         for _, name in ipairs(campaignOrder) do table.sort(questsByCampaign[name], sortByDistanceSq) end
     end
     AddLine("Campaign Quests (" .. #flatCampaignQuests .. ")", true, "campaignQuests")
-    if addonTable.db.collapsed["campaignQuests"] then
+    if addonTable.charDB.collapsed["campaignQuests"] then
         ucState.yOffset = ucState.yOffset - ITEM_SPACING
         return
     end
@@ -2732,7 +3009,8 @@ local function RenderCampaignQuests()
         local title = C_QuestLog.GetTitleForQuestID(questID)
         if title then
             ucState.filterMatches = ucState.filterMatches + 1
-            title = GetQuestTypePrefix(questID) .. title .. GetQuestLevelSuffix(questID) .. GetUntrackedSuffix(questID)
+            title = GetQuestRewardIcon(questID) .. GetQuestTypePrefix(questID) .. title
+                .. GetQuestLevelSuffix(questID) .. GetUntrackedSuffix(questID)
             local color
             if questID == superTrackedQuestID then
                 color = addonTable.db.activeQuestColor
@@ -2743,18 +3021,7 @@ local function RenderCampaignQuests()
             AddQuestMetadata(questID, false)
             displayedIDs[questID] = true
             AddTimerLine(questID)
-            local objectives = C_QuestLog.GetQuestObjectives(questID)
-            if objectives then
-                for objectiveIndex, obj in ipairs(objectives) do
-                    if not (obj.finished and addonTable.db.hideCompletedSubtasks) then
-                        local objText = obj.text
-                        if objText and objText ~= "" then
-                            if obj.finished then objText = FormatCompletedObjective(objText) end
-                            AddLine(objText, false, questID, nil, true).objectiveIndex = objectiveIndex
-                        end
-                    end
-                end
-            end
+            AddQuestObjectives(questID)
             if C_QuestLog.IsComplete(questID) then
                 local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
                 local isAutoComplete = false
@@ -2789,7 +3056,7 @@ local function RenderCampaignQuests()
                 if not displayedIDs[qID] then table.insert(remaining, qID) end
             end
             if #remaining > 0 then
-                local isCollapsed = addonTable.db.collapsed["campaignGroup_" .. campaignName]
+                local isCollapsed = addonTable.charDB.collapsed["campaignGroup_" .. campaignName]
                 local btn = AcquireItem()
                 btn:Show(); btn.questID = nil; btn.achieID = nil
                 btn:SetScript("OnClick", nil)
@@ -2809,7 +3076,7 @@ local function RenderCampaignQuests()
                 btn.ToggleBtn:Show()
                 btn.ToggleBtn:SetScript("OnClick", function(self, button)
                     if InCombatLockdown() and button == "LeftButton" then return end
-                    addonTable.db.collapsed["campaignGroup_" .. campaignName] = not isCollapsed
+                    addonTable.charDB.collapsed["campaignGroup_" .. campaignName] = not isCollapsed
                     UpdateContent()
                 end)
                 btn.ToggleBtn.Text:SetText(isCollapsed and "+" or "-")
@@ -2831,6 +3098,31 @@ local function RenderCampaignQuests()
     ucState.yOffset = ucState.yOffset - SECTION_SPACING
 end
 
+-- Favorites: quests the player marked with Alt+click, shown as one group above
+-- every other section whatever their classification (campaign, zone, normal).
+local favoriteList = {}
+local function RenderFavorites()
+    local fav = addonTable.charDB.favoriteQuests
+    if not fav or next(fav) == nil then return end
+    wipe(favoriteList)
+    for _, questID in ipairs(trackerQuests) do
+        if fav[questID] and not displayedIDs[questID] and QuestPassesFilter(questID) then
+            favoriteList[#favoriteList + 1] = questID
+        end
+    end
+    if #favoriteList == 0 then return end
+    if addonTable.db.sortQuestsByDistance then table.sort(favoriteList, sortByDistanceSq) end
+    -- Drawn as a section (same header bar as "Quests"), not a zone-style group.
+    AddLine("Favorites (" .. #favoriteList .. ")", true, "favorites")
+    if addonTable.charDB.collapsed["favorites"] then
+        ucState.yOffset = ucState.yOffset - ITEM_SPACING
+        return
+    end
+    local RenderSingleQuest = BuildQuestRenderers(C_SuperTrack.GetSuperTrackedQuestID())
+    for _, questID in ipairs(favoriteList) do RenderSingleQuest(questID) end
+    ucState.yOffset = ucState.yOffset - SECTION_SPACING
+end
+
 local sectionRenderers = {
     scenarios = RenderScenarios,
     tempObjectives = function() end,
@@ -2848,6 +3140,9 @@ local function RefreshCombatObjectives()
     local cache = {}
     local superTrackedQuestID = C_SuperTrack.GetSuperTrackedQuestID()
     local canRefreshHighlight = type(superTrackedQuestID) == "number"
+    local showAllProgress = addonTable.db.showAllObjectiveProgress
+    -- Bars appearing in combat can't get new space; only thin ones may overlay.
+    local canOverlayBar = GetProgressBarHeight() <= DEFAULT_PROGRESS_HEIGHT
     for _, row in ipairs(itemPool) do
         if not row.released and canRefreshHighlight and row.questID then
             local selected = row.questID == superTrackedQuestID
@@ -2857,7 +3152,7 @@ local function RefreshCombatObjectives()
             end
             if row.objectiveIndex then
                 row.isSuperTrackedObjective = selected
-                row.ProgressBar:SetAlpha(selected and 1 or 0)
+                row.ProgressBar:SetAlpha((selected or showAllProgress) and 1 or 0)
             end
         end
         if not row.released and row.objectiveIndex and row.questID then
@@ -2878,13 +3173,9 @@ local function RefreshCombatObjectives()
                         row.Text:SetText(displayText)
                         row.lastLiveText = displayText
                     end
-                    local progress, hasProgress = GetObjectiveProgress(text)
-                    if objective.freshCounters and type(objective.numFulfilled) == "number" and type(objective.numRequired) == "number"
-                        and objective.numRequired > 0 then
-                        progress = objective.numFulfilled / objective.numRequired * 100
-                        hasProgress = true
-                    end
-                    if row.isSuperTrackedObjective and hasProgress and not finished then
+                    local progress, hasProgress = GetObjectiveRowProgress(objective, text)
+                    if (row.isSuperTrackedObjective or showAllProgress) and hasProgress and not finished
+                        and progress < 100 and (row.progressReserved or canOverlayBar) then
                         row.ProgressBar:SetValue(math.min(100, math.max(0, progress)))
                         if not row.ProgressBar:IsProtected() then row.ProgressBar:Show() end
                     elseif not row.ProgressBar:IsProtected() then
@@ -2943,7 +3234,7 @@ UpdateContent = function()
     ucState.cachedMapID = cachedMapID
     ucState.cachedTasks = cachedTasks
 
-    addonTable.db.collapsed = addonTable.db.collapsed or {}
+    addonTable.charDB.collapsed = addonTable.charDB.collapsed or {}
     wipe(displayedIDs)
     wipe(zoneNameCache); wipe(filterResultCache)
     BuildTrackerQuestList()
@@ -3015,6 +3306,7 @@ UpdateContent = function()
         end
     end
 
+    RenderFavorites()
     for _, sectionKey in ipairs(orderList) do
         local renderer = sectionRenderers[sectionKey]
         -- Achievements and the traveler's log are not searchable: hide them while filtering.
@@ -3216,6 +3508,8 @@ SetupTrackerEvents = function()
                 pendingAutoTrack[questID] = nil
                 prevObjectiveState[questID] = nil
                 prevQuestComplete[questID] = nil
+                repCache[questID] = nil
+                rewardIconCache[questID] = nil
                 if savedSuperTrackedQuestID == questID then
                     savedSuperTrackedQuestID = nil
                 end
@@ -3235,6 +3529,15 @@ SetupTrackerEvents = function()
                         if not InCombatLockdown() then savedSuperTrackedQuestID = nil end
                     end
                 end
+            end
+            ScheduleUpdateContent()
+        elseif event == "QUEST_TURNED_IN" then
+            -- A turned-in quest can't be tracked again, so drop it from favorites.
+            -- Abandoned quests (QUEST_REMOVED only) keep theirs in case they're re-accepted.
+            local questID = ...
+            local favorites = addonTable.charDB and addonTable.charDB.favoriteQuests
+            if favorites and Secret.CanAccessValue(questID) and type(questID) == "number" then
+                favorites[questID] = nil
             end
             ScheduleUpdateContent()
         else

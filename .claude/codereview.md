@@ -1,87 +1,252 @@
-# WoW Lua Code Review — 2026-04-28
+# WoW Lua Code Review — 2026-11-27
+
+(Updated from the 2026-04-28 baseline.)
+
+Each item is marked:
+- **[carryover]**: still present from the baseline
+- **[new]**: found this pass
+- **[fixed]**: resolved since the baseline
+- **[withdrawn]**: a baseline item that no longer applies or was wrong
+
+Items marked **[uncommitted]** exist only in the pending `ObjectiveTracker.lua` working-tree diff (Alt+click favorites). Line numbers refer to the working tree, which includes that diff.
+
+Focus this pass: performance, readability, memory leaks.
+
+**Later the same day (feature work, see features.md):** items resolved by that work are marked **[fixed later]** below. Line numbers in the rest of this file are from *before* that work, so they're now approximate.
 
 ## Critical (would cause errors or taint in-game)
 
-- **ObjectiveTracker.lua:1163** — `ObjectiveTrackerFrame:SetScale(1)` on a Blizzard frame in the disable branch of `UpdateSettings`. The project's documented safe-call whitelist for Blizzard frames is `SetAlpha`/`SetHeight`/`EnableMouse` only — `SetScale` changes layout metrics and taints the layout context the same way `SetPoint`/`SetSize` do. The enable path never sets scale (only alpha+mouse), so the disable path is also asymmetric. Remove the call; if the user toggles the addon off, the Blizzard tracker should keep whatever scale it had.
-
-- **ObjectiveTracker.lua:1167** — `trackerFrame:Hide()` in the `UpdateSettings` disable branch has no `InCombatLockdown()` guard. `trackerFrame` inherits `SecureHandlerStateTemplate`, so `Hide` on it during combat produces `ADDON_ACTION_BLOCKED`. `UpdateSettings` is invoked from `UpdateTracker()` in every config checkbox `OnClick` (`TrackerPanel.lua`) — the user can uncheck "Enable Objective Tracker Tweaks" mid-fight. Wrap with `if not InCombatLockdown() then trackerFrame:Hide() end` or register a `"hide"` state driver once combat ends.
-
-- **ObjectiveTracker.lua:1196-1197** — `trackerFrame:SetSize(...)` and `trackerFrame:SetFrameStrata(...)` are called outside the `if not inCombat` guard at line 1183. Both methods are combat-restricted on a `SecureHandlerStateTemplate` frame and will be blocked. Any setting change during combat (slider, checkbox) reaches this code via `UpdateTracker` → `UpdateSettings`. Move both calls inside the existing combat-gated block, or wrap with their own `InCombatLockdown()` guard.
-
-- **ObjectiveTracker.lua:1108-1116** — `OnDragStop` calls `self:ClearAllPoints()` and `self:SetPoint(...)` without an `InCombatLockdown()` guard. The frame is `SecureHandlerStateTemplate`, so both methods are blocked in combat. Combat starting mid-drag (frame is unlocked, mouse held down) will trip this. Guard the re-anchor block; if blocked, defer the position write to `PLAYER_REGEN_ENABLED`.
-
-- **ObjectiveTracker.lua:1192** — `trackerFrame:Hide()` for `hideInMPlus`/`hideInRaid` runs *after* `RegisterStateDriver(trackerFrame, "visibility", "[combat] hide; show")` was just registered (line 1185). The state-driver system will re-evaluate the moment the player drops combat and re-apply `show`, undoing the explicit `:Hide()`. The user will see the tracker reappear in M+/raid whenever they're out of combat. Build a combined macro string that factors in M+/raid (e.g. `"[combat] hide; [group:raid] hide; hide"` when both are set), or unregister + re-register with the right macro instead of stacking `Hide()` on top of an active driver.
-
-- **Core.lua:112-121** — `ApplyDefaults` assigns color tables (which have `.r`) by *reference* via the `elseif db[key] == nil then db[key] = value` branch. After ADDON_LOADED, `addonTable.db.sectionHeaderColor` IS `Core.DEFAULTS.tracker.sectionHeaderColor`. The color-picker handlers in `TrackerPanel.lua:886-906` etc. mutate the shared color table fields, which writes through to the in-memory defaults. Effect: `Helpers.CreateResetButton`'s `OnAccept` (Helpers.lua:119-133) deep-copies from defaults, but defaults have already been corrupted by the picker — "Reset to Defaults" resets to the *current* values, not the originals. Fix by deep-copying every leaf of `defaults` (including color tables) when seeding `db`, not aliasing.
-
-- **ObjectiveTracker.lua:175-230 (`AcquireItem`)** — The pool can grow during combat, which creates a `Button "SecureActionButtonTemplate"` (line 203) and calls `SetFrameLevel` on it (line 207). `CreateFrame` on a secure template and `SetFrameLevel` on a protected button are combat-restricted; this fires from any quest/scenario event that hits `UpdateContent` while in combat (e.g. `QUEST_LOG_UPDATE`, `SCENARIO_CRITERIA_UPDATE`). On the first update of a long combat encounter where the pool is exhausted, this will throw `ADDON_ACTION_BLOCKED`. Pre-allocate a reasonable pool size at login outside combat, or skip pool growth in combat (early-return with a placeholder line) and grow once `PLAYER_REGEN_ENABLED` fires.
+None found this pass. Every Critical item from the baseline has been resolved (see **Fixed since baseline**).
 
 ## Warning (likely bugs or violations)
 
-- **ObjectiveTracker.lua:1402-1440 + sectionRenderers:2072** — "Temporary Objectives" is rendered inline at the top of `RenderQuests` (lines 1413-1440), but `sectionRenderers.tempObjectives = function() end` is a no-op. The user sees a `tempObjectives` entry in the section-order config (`TrackerPanel.lua:90,113,121` and `Core.lua:54-61` defaults), can move it up/down, but reordering has zero visual effect because the actual rendering is bolted onto `quests`. Either factor the temp-objectives rendering into a real `RenderTempObjectives` function the renderer table dispatches to, or remove `tempObjectives` from the user-visible section list (and from defaults).
+- **ObjectiveTracker.lua:2798-2800: "Click to complete quest" is unclickable in the Campaign Quests section [new]**
+  - `RenderOneCampaignQuest` adds the row with `isObjective = true`. `AddLine` then calls `btn:EnableMouse(false)` for objective rows (line 1116), so the row is dead text.
+  - The Quests-section copy in `RenderSingleQuest` (2163-2171) explicitly re-enables the mouse and sets an `OnClick`. The campaign copy doesn't.
+  - Clicking the quest title still works, because `OnQuestClick` handles auto-complete. That's why this is easy to miss.
+  - This is a concrete case of the duplicated-renderer drift flagged in the baseline (see Readability).
+  - Fix: share one renderer (preferred), or mirror the `EnableMouse(true)` + `OnClick` lines.
 
-- **ObjectiveTracker.lua:130-138 (and OnAchieveClick at 154-160)** — Left-click handlers call `QuestMapFrame_OpenToQuestDetails` / `ToggleQuestLog` / `AchievementFrame_ToggleAchievementFrame` / `AchievementFrame_SelectAchievement`. These touch Blizzard's protected UI panel stack and can spawn `UIParent_ManageFramePositions` taint downstream because the panel-show path inherits the addon-tainted execution context. `not InCombatLockdown()` is insufficient — the taint is lexical, not combat-gated. Defer with `C_Timer.After(0, function() ... end)` so at least the call isn't directly on the click-execution stack.
+- **ObjectiveTracker.lua:1033, 2968, 3102-3104: an empty tracker flips state twice on every content event [new]**
+  - When the tracker is locked and has no content, its state is `"empty-hidden"`.
+  - Each content event goes through `ScheduleUpdateContent`, which sets `trackerContentKnown = false`. When `UpdateContent` runs, `ApplyTrackerState()` re-evaluates to `"visible"`. Since that differs from the current state, it calls:
+    - `trackerFrame:Show()`
+    - `SyncContentTickers` (cancels and recreates the tickers)
+    - `SyncTrackerEvents` (`UnregisterAllEvents` plus about 29 `RegisterEvent` calls)
+  - After rendering nothing, the second `ApplyTrackerState()` flips back to `"empty-hidden"` and repeats all of that in reverse.
+  - Result: with nothing tracked (common in dungeons), every `QUEST_LOG_UPDATE`, `SUPER_TRACKING_CHANGED`, etc. costs two full state transitions.
+  - Fix: render without first leaving `"empty-hidden"`, for example:
+    - pass a flag so the first `ApplyTrackerState` treats unknown content as "keep current state", or
+    - evaluate emptiness once, after rendering into the hidden frame.
 
-- **ObjectiveTracker.lua:1505-1513 (autoComplete inside RenderSingleQuest)** — `AddLine` was called with `questID`, so it wired `OnQuestClick` (line 731-732). Then `completeBtn:SetScript("OnClick", function ... ShowQuestComplete(qid) end)` immediately replaces that handler. The autoComplete row therefore loses ctrl-untrack / shift-link / right-click super-track / middle-click share. Likely fine since this is a terminal "click to complete" action, but it's surprising and should be commented or restructured.
+- **Core.lua:134-140: default colour tables are aliased into the DB [carryover]**
+  - `ApplyDefaults` copies colour tables (those with `.r`) by reference. Until the user changes a colour, `db.sectionHeaderColor` and the others *are* the tables in `Core.DEFAULTS.tracker`.
+  - The colour pickers mutate them in place (`shc.r, shc.g, shc.b, shc.a = …`, e.g. TrackerPanel.lua:964).
+  - That rewrites the in-memory defaults, so "Reset to Defaults" later in the same session restores the edited colour.
+  - Fix: deep-copy colour tables when seeding.
 
-- **ObjectiveTracker.lua:416-448 (`questLineCache`)** — Cache entries get an `expiry` but are only re-read on hit; nothing ever prunes expired entries. Over a multi-hour session many distinct `questID`s accumulate `{ str = "", expiry = ... }` table allocations that never get collected. Either prune on a coarse timer or key the cache by `(questID, mapID)` and clear on `ZONE_CHANGED_NEW_AREA`.
+- **ObjectiveTracker.lua:3009-3064 + TrackerPanel.lua:173-200: section-order migration runs every render, and its legacy branch can never run [carryover + new]**
+  - **[carryover]** The `travelersLog` / `campaignQuests` insertion and the dedupe pass still run on every `UpdateContent`, allocating `seen` and `deduped` each time. A second copy lives in `TrackerPanel.lua`.
+  - **[new]** `ApplyDefaults` treats `sectionOrderList` as a nested table and always creates it at `ADDON_LOADED`. As a result:
+    - the `if not orderList` branch (the `oldOrderMap` upgrade from `db.sectionOrder`) is dead;
+    - the matching branch at TrackerPanel.lua:173 is dead too;
+    - an old profile gets the *new* default list merged in, not its own converted order.
+  - Fix: run one migration in `Core.lua` right after `ApplyDefaults`, check `sectionOrder` *before* seeding defaults, then delete both render-time copies.
 
-- **ObjectiveTracker.lua:1255-1259, 1268-1287** — Distance ticker and timer ticker are both cancelled and recreated on every `UpdateSettings` call. `UpdateSettings` runs on every config checkbox click (`UpdateTracker` → `UpdateSettings`). Rapid user toggling produces a steady churn of `C_Timer.NewTicker` allocations and cancellations. Move ticker lifecycle into dedicated `Start*Ticker`/`Stop*Ticker` functions that only cycle the ticker when the relevant setting actually changed.
+- **ObjectiveTracker.lua:2246-2273 + 2889-2891: "Temporary Objectives" is still rendered inside `RenderQuests` [carryover]**
+  - `sectionRenderers.tempObjectives` is still `function() end`, so moving "Temporary Objectives" in the section-order list has no visible effect.
+  - Move the block into a real `RenderTempObjectives`.
 
-- **ObjectiveTracker.lua:1255-1260 (distance ticker)** — On `interval = 1` the ticker fires `UpdateContent()` every second, which rebuilds every line, re-acquires every button, re-points every `ItemBtn`, re-queries `GetDistanceSqToQuest` for every quest. That is far more than needed — only the distance suffix on existing lines needs updating. A focused "update distances only" pass would scan `itemPool` for `released == false` entries with a `questID`, recompute `GetDistanceString`, and rewrite the suffix without disturbing layout.
+- **[fixed later]** Favorites, collapsed groups and the filter now live in the per-character `LunaObjectiveTrackerCharDB`. Turned-in quests are removed from favorites.
+- **ObjectiveTracker.lua:161-174, 2867-2887: favorites are never pruned [new, uncommitted]**
+  - Nothing removes entries from `db.favoriteQuests` on `QUEST_TURNED_IN` or `QUEST_REMOVED`, so the SavedVariables table grows for the life of the account.
+  - `LunaObjectiveTrackerDB` is account-wide (`## SavedVariables`, not `PerCharacter`), so a favorite also applies to any alt that picks up the same questID. The same is true of `collapsed` (zone and campaign keys) and `zoneFilter`.
+  - Fix: on `QUEST_TURNED_IN`, clear the ID.
+    - On `QUEST_REMOVED`, keep it only if abandon-then-reaccept should preserve it.
+    - Consider per-character storage for favorites (see features.md).
 
-- **ObjectiveTracker.lua:1023-1032 + ticker at 1049-1055** — `DisableTrackerMouse` walks `ObjectiveTrackerFrame` recursively (depth ≤ 10), and the 0.5 s ticker runs that walk plus `SetAlpha(0)` + `EnableMouse(false)` continuously while the addon is enabled (i.e. permanently). The recursion does `frame:GetNumChildren() + select(i, frame:GetChildren())` allocations on every tick. A name-based cache of "already-walked" subtrees keyed by frame ref, invalidated on `ZONE_CHANGED_NEW_AREA` and on Blizzard tracker updates, would amortise this dramatically.
+## Performance
 
-- **ObjectiveTracker.lua:2152-2174 + TrackerPanel.lua:97-115** — `sectionOrderList` migration ("ensure travelersLog exists, ensure campaignQuests exists, dedupe") runs in *both* `UpdateContent` (every render) and `TrackerPanel.lua` setup. Duplication invites drift and runs the same migration on every render. Move it once into `Core.lua` after `ApplyDefaults`.
+To measure any of these, wrap `UpdateContent` with `debugprofilestop()` deltas and `collectgarbage("count")` before and after, then trigger a burst of `QUEST_LOG_UPDATE` (e.g. loot a quest item) with 20 or more tracked quests.
 
-- **ObjectiveTracker.lua:1095-1098** — `if settings.hideHeader then headerFrame_:SetHeight(1); headerFrame_:Hide()`. `SetHeight(1)` immediately before `Hide()` is redundant — a hidden frame has no visual size. Drop the `SetHeight` call.
+- **utils/Secret.lua:71-93 (`WrapQuery`): every facade call allocates two closures and a table [new]**
+  - Every `C_QuestLog.*`, `C_TaskQuest.*`, `C_SuperTrack.*` etc. call in the tracker goes through `WrapQuery`.
+  - Each call creates the `capture` closure, the anonymous `function(...) return capture(func(...)) end` closure, and the result table.
+  - Table results also pay for `Snapshot` (a new `seen` table plus a deep copy).
+  - These calls sit in render loops and in sort comparators (below), so a single `UpdateContent` creates a large amount of short-lived garbage. The distance ticker repeats this up to once per second.
+  - Fix:
+    - hoist `capture` (or a `pack`) to module scope;
+    - replace the inner closure with `local result = capture(pcall(func, ...))`, then treat `result[1]` as `ok` and shift.
+  - That removes both per-call closures without changing the value boundary.
 
-- **TrackerPanel.lua:51-56 vs. 188, 199, 210, 221, 254, 308, 319, 330, 341, 352, 363, 374, 385, 396, …** — `enableTrackerBtn` uses `not not self:GetChecked()` to coerce `1`/nil into `true`/false; ~20 other handlers just do `addonTable.db.X = self:GetChecked()` and store `1` for checked. SetChecked accepts both, so visually fine, but type-mixed booleans in the saved-vars file are sloppy. Pick one (the `not not` form) and apply it everywhere.
+- **ObjectiveTracker.lua: `C_QuestLog.GetInfo(logIndex)` is deep-copied several times per quest per pass [new]**
+  - Full quest-log scans that call it:
+    - `BuildTrackerQuestList` (with "show untracked")
+    - `RenderQuests` (the temp-objective scan)
+    - `CheckCompletionSounds`
+  - Per-quest calls:
+    - `GetQuestTypePrefix`
+    - `GetQuestLevelSuffix`
+    - the auto-complete checks in `RenderSingleQuest` / `RenderOneCampaignQuest`
+    - `GetQuestZoneName` (header row)
+  - Each call snapshots the full info table.
+  - Fix: memoise `GetInfo` by log index for the current pass (clear it in `questModel.BeginPass`, which already marks the pass boundary).
 
-- **ObjectiveTracker.lua:1190-1193** — `C_ChallengeMode.IsChallengeModeActive()` and `IsInRaidInstance()` calls inside the `if not inCombat` block are fine, but the `trackerFrame:Hide()` on the next line races against the `RegisterStateDriver` set up just above. Already flagged in Critical above; restating because the order means a user toggling "hide in raid" while in raid sees the tracker briefly disappear, then re-appear when they leave combat.
+- **ObjectiveTracker.lua:752-762, 791-797: sort comparators call wrapped APIs [new]**
+  - `sortByDistanceSq`, `sortByTimeLeft` and `sortWatchIndexByDistance` call `GetDistanceSqToQuest` / `GetQuestTimeLeftMinutes` on every comparison. That's O(n log n) wrapped API calls, each with the allocations above.
+  - Fix: compute the key once per quest into a scratch table, then sort on it.
 
-## Minor (style, performance, clarity)
+- **config/TrackerPanel.lua:65-74 + every slider `OnValueChanged`: slider drags are not coalesced [new]**
+  - `UpdateTracker()` runs `UpdateSettings()` synchronously. That calls `SetBackdrop` with a new table, then forces `ApplyTrackerState(true)`, which recreates the tickers and re-registers all events.
+  - It also schedules a separate `SafeAfter(0.05, UpdateContent)` for *each* value change.
+  - Dragging Width from 300 to 600 runs about 30 settings passes and about 30 full re-renders.
+  - Fix: use `RequestSettingsUpdate()` (already keyed and coalesced through `deferred`) plus `ScheduleUpdateContent()`-style throttling, or apply on `OnMouseUp`.
 
-- **Core.lua:4** — `addonTable.ObjectiveTracker = {}` is overwritten by `ObjectiveTracker.lua:2`. Remove one (prefer keeping it in `ObjectiveTracker.lua` since that's where the table is populated).
+- **ObjectiveTracker.lua:1826-1830: the distance ticker rebuilds the whole tracker [carryover]**
+  - Each tick releases and re-acquires every row, reassigns the secure item buttons, and re-queries everything, just to refresh one distance suffix per quest.
+  - The metadata rows already have a `combatRefresh` closure that recomputes exactly that text.
+  - A ticker that only calls `combatRefresh` on live rows would avoid the full layout pass.
 
-- **Core.lua:18-23 (`SafeAfter`)** — `pcall(C_Timer.After, delay, func)` only catches scheduling errors; a `func` that errors when fired still bubbles. The fallback at `ObjectiveTracker.lua:4-6` correctly wraps the callback in `pcall`. Make `Core.SafeAfter` match (or drop the pcall — Blizzard's default handler is fine).
+- **ObjectiveTracker.lua: per-pass closure churn [carryover, broadened]**
+  - Every `UpdateContent` creates new closures for:
+    - every header `ToggleBtn` `OnClick` (1083, 2209, 2840)
+    - every metadata, rep, achievement, scenario and Traveler's Log `combatRefresh` (1458, 1471, 2425, 2462, 2601, 2696)
+    - `BuildQuestRenderers` (called twice per pass, 2307 and 2884)
+    - `RenderFlatQuests` / `RenderByZone`
+    - `CriteriaText` / `RenderCriteriaInfo`
+  - Store the per-row data as fields (`btn.collapseKey`, `row.refreshKind`, `row.refreshArg`) and use shared file-level handlers.
 
-- **ObjectiveTracker.lua:4-6** — Dead fallback: `Core.lua` is in the TOC before `ObjectiveTracker.lua`, so `addonTable.Core.SafeAfter` is always defined. Drop the local fallback and use `addonTable.Core.SafeAfter` directly (or a cached local).
+- **ObjectiveTracker.lua:337-343 (`AcquireItem`): linear scan for a free row [new]**
+  - `ReleaseItems` frees *all* rows at the start of a pass, so a running index (`nextFree`, reset in `ReleaseItems`) can replace the O(n) scan. As written, each pass is O(n²) in the row count.
 
-- **ObjectiveTracker.lua:259-260** — `SECTION_SPACING` / `ITEM_SPACING` module-level constants are immediately overwritten by `addonTable.db.sectionSpacing` / `itemSpacing` on every `UpdateContent` (lines 2120-2121). Either drop the module-level pair or move the DB read into a dedicated `RefreshSpacingFromDB()` initializer called on settings change instead of every render.
+- **ObjectiveTracker.lua:860-870: completion-sound state allocates a table per objective per pass [new]**
+  - `prevObjectiveState[questID][j] = { finished = obj.finished }` runs for every objective on every `QUEST_LOG_UPDATE` while objective sounds are enabled.
+  - Store the boolean directly: `prevObjectiveState[questID][j] = obj.finished`.
 
-- **ObjectiveTracker.lua:401** — `local useMetric = not (GetLocale() == "enUS" or GetLocale() == "enGB")` calls `GetLocale()` twice in one expression. Cache to a local first. Trivial micro-opt.
+- **ObjectiveTracker.lua:2560-2611: achievement APIs are called twice [new]**
+  - `GetAchievementInfo` runs once in the filter loop and again when rendering.
+  - `GetAchievementCriteriaInfo` runs once for the "all completed" scan and again per criterion.
+  - Cache the first results.
 
-- **ObjectiveTracker.lua:2325** — `local timerType, timeRemaining, totalTime = ...` — `timerType` and `totalTime` are unused. Replace with `local _, timeRemaining = ...`.
+- **ObjectiveTracker.lua:1834-1856: the countdown ticker runs while there's nothing to count [new, nit]**
+  - The 1s ticker runs whenever `showQuestCountdown` is on (the default), even with `activeTimerBtns` empty.
+  - Start it only when the first timer row is placed.
 
-- **ObjectiveTracker.lua:1159-1165** — `SetAlpha(1); SetScale(1); EnableMouse(true)` cluster has no comment explaining "this is the restore-to-Blizzard-default path". Add a one-liner — and per Critical, drop the `SetScale`.
+## Memory Leaks / Unbounded Growth
 
-- **Secret.lua:50-93** — `SafeUnitNameUnmodified`, `SafeUnitGUID`, `SafeConcat`, `CanAccessSecrets` are defined but never called from any module. Either delete them until they're actually needed, or move the whole module to a shared lib that the rest of the addon family can pull in.
+- **ObjectiveTracker.lua:685-719 (`questLineCache`) [carryover]**
+  - Expired entries are never pruned, and each refresh allocates a new `{ str, expiry }`.
+  - Reuse the entry table and prune on `ZONE_CHANGED_NEW_AREA`, or key by quest and clear on `QUEST_REMOVED`.
 
-- **Helpers.lua:160-206 + 206 (`Helpers.fonts = BuildFontList()`)** — `BuildFontList` runs eagerly at `Helpers.lua` load time, calling `GetFonts()` (a global font scan). Defer to first dropdown open instead of paying the cost on every `/reload`.
+- **`questXPCache` (649) and `repCache` (1391) [new, minor]**
+  - Neither is ever pruned. Add both to the existing `QUEST_REMOVED` cleanup at 3268-3294.
+  - **[fixed later, partly]** `repCache` and the new `rewardIconCache` are now cleared on `QUEST_REMOVED`. `questXPCache` still isn't.
 
-- **TrackerPanel.lua:46-510 (~ 20 checkboxes)** — The checkbox creation block is mechanically identical: `CreateFrame("CheckButton", name, panel, "ChatConfigCheckButtonTemplate") → SetPoint → SetHitRectInsets → Helpers.SetCheckButtonLabel → SetChecked → SetScript("OnClick", function …)`. A `Helpers.CreateConfigCheckbox(panel, point, hitInsets, label, dbKey, onChangeFn)` would cut ~400 lines and keep the offset/inset values readable.
+- **ObjectiveTracker.lua:3246-3258 (`ZONE_CHANGED` pruning) [new]**
+  - Allocates `trackedQuestIDs` on every zone/subzone change.
+  - Only prunes `prevQuestComplete` entries that also exist in `prevObjectiveState`. That table is empty unless objective sounds are on (default off), so the prune does nothing for `prevQuestComplete` by default.
+  - It also drops state for bonus/task quests that `CheckCompletionSounds` deliberately tracks but that aren't in the watch list. A completion in the first update after a subzone change can then miss its sound.
+  - Fix: rely on `QUEST_REMOVED` (already handled) and remove this block, or prune both tables against the full set `CheckCompletionSounds` checks.
 
-- **TrackerPanel.lua:39 (`panel = scrollChild`)** — Reassigning the parameter `panel` to the scroll-child shadow is a footgun — any future code added above line 39 thinks `panel` is the panel, anything below thinks it's the scroll-child. Rename to `content` after the reassignment.
+- **[fixed later, partly]** Favorites are pruned on turn-in and are per character. `collapsed` keys still accumulate, but now per character.
+- **Favorites / `collapsed` keys in SavedVariables [new, uncommitted for favorites]**
+  - See the Warning above. `collapsed` gains a `zone_<name>` or `campaign_<name>` key for every group the user ever toggles.
 
-- **ConfigWindow.lua:43-46** — `scrollChild:SetSize(scrollFrame:GetWidth(), 1400)` reads `scrollFrame:GetWidth()` immediately after `SetPoint("BOTTOMRIGHT", -30, 10)`. Width may not be resolved on first frame for some users — defer to `OnShow`, or anchor scroll-child by both corners instead of `SetSize`.
+## Readability / Maintainability
 
-- **TrackerPanel.lua:35** — `scrollChild:SetSize(560, 1230)` — magic numbers. `1230` is hand-tuned to fit current content; any new section pushes content past the bottom. Compute or grow dynamically based on the last `yPos` after the panel is laid out.
+- **Four copies of "render quest + objectives" [carryover, worse]**
+  - The objective loop and auto-complete logic are repeated in:
+    - `RenderSingleWQ` (2010)
+    - `BuildQuestRenderers.RenderSingleQuest` (2124)
+    - the Temporary Objectives block (2249)
+    - `RenderOneCampaignQuest` (2759)
+  - The campaign copy has already drifted (see Warning).
+  - Extract `RenderQuestBody(questID, color, opts)`.
+  - **[fixed later, partly]** The objective loop is now shared (`AddQuestObjectives`). The title and auto-complete parts are still duplicated, and the Campaign "Click to complete" bug remains.
 
-- **ObjectiveTracker.lua:861-996** — The `OnEnter` closure for every `AddLine` button still captures `self`, `addonTable`, `Secret`, `tooltipMembers`, `RAID_CLASS_COLORS`, `C_CampaignInfo`, `C_QuestLine`, `C_QuestLog`, `GetQuestUiMapID`, `C_Map`, `GameTooltip`, `IsInGroup`, `IsInRaid`, `UnitExists`, `UnitIsUnit`. That's ~15 upvalues per closure × however many lines `AddLine` builds. Hoisting the `OnEnter` body into a single file-level function and binding via `btn:SetScript("OnEnter", QuestPreviewOnEnter)` (closing only over `self`) would cut allocations dramatically.
+- **Three copies of the collapsible group header [new]**
+  - `RenderGroupHeader` (2180), the campaign group header (2822-2851) and the `isHeader` path in `AddLine` each acquire a row, style it and wire a toggle closure. Use one helper.
 
-- **ObjectiveTracker.lua:1471-1520 (`RenderSingleQuest`) + 1976-2017 (`RenderOneCampaignQuest`)** — Two near-identical inner functions for "render this quest, its objectives, possible auto-complete row, then bump yOffset". Extract into a single helper that takes a color-resolver callback so the campaign vs. non-campaign branches don't drift.
+- **ObjectiveTracker.lua:2123-2226: indentation in `BuildQuestRenderers` [new]**
+  - The body is indented 12 spaces (left over from being cut out of `RenderQuests`). Re-indent.
 
-- **TrackerPanel.lua:870-906, 916-953, 999-1029, 1036-1067, 1086-1126, 1144-1184** — Six near-identical color-swatch-with-picker blocks (section header / active quest / campaign / quest name / objective / border / background). A `Helpers.CreateColorSwatch(parent, dbKey, default, onChange)` would collapse ~250 lines into one definition and a few call-sites.
+- **ObjectiveTracker.lua:1190-1370: about 175 lines of disabled tooltip code [carryover, restated]**
+  - The `OnEnter` preview is behind `ENABLE_SHARED_TOOLTIP_PREVIEWS = false`, and the config checkbox is greyed out ("temporarily unavailable").
+  - Move it into a file-level function (or delete it until an addon-owned tooltip replaces it) so `AddLine` reads in one screen.
+  - `Secret.SafeUnitName` / `SafeUnitClass` are only used there.
+  - **[fixed later]** It's now `ShowRowPreview`, a file-level function drawing into an addon-owned tooltip, and the option is enabled again.
 
-- **ObjectiveTracker.lua:2389-2398 (hookFrame)** — Registers both `PLAYER_LOGIN` and `PLAYER_ENTERING_WORLD`, fires once, unregisters. Either of those events alone is enough since `UpdateSettings` is also driven from the main `f` frame at line 2369. Drop the duplicate or inline its body into the main login frame's `OnEvent`.
+- **utils/Secret.lua: unused helpers [carryover]**
+  - `SafeUnitNameUnmodified`, `SafeUnitGUID`, `SafeConcat` and `CanAccessSecrets` have no callers.
 
-- **ObjectiveTracker.lua:1402-1413 ("Temporary Objectives" inline)** — Even before the renderer-table fix above, this block uses `AddLine("Temporary Objectives", true, "tempObjectives")` followed by `if not addonTable.db.collapsed["tempObjectives"]` — works, but the `else` branch (`ucState.yOffset = ucState.yOffset - ITEM_SPACING`) is on the inner-if, while collapsed-state for the surrounding "Quests" header is handled differently. Inconsistent formatting — pick one collapse-handling pattern.
+- **ObjectiveTracker.lua:253-255: duplicated combat check [new, nit]**
+  - The second `InCombatLockdown()` check in `OnAchieveClick` is unreachable.
 
-- **ObjectiveTracker.lua:1693-1707 (criteria render)** — Two paths: explicit count (`for i = 1, numCriteria`) and the `while criteriaIndex <= 50` fallback. `seenCriteriaIDs` deduplicates the second path, but if Blizzard ever returns `nil` early in a numbered run, the fallback also kicks in unnecessarily. The hard cap of 50 is a magic number that should be a named constant or replaced by "iterate until nil".
+- **ObjectiveTracker.lua:927-929: redundant nil check [new, nit]**
+  - `HandleSuperTrackChanged` returns on `currentST == nil` and then tests `currentST and …` again.
 
-- **ObjectiveTracker.lua:209** — `itemBtn:SetFrameLevel(btn:GetFrameLevel() + 2)` — the `+2` is unexplained. Why not `+1`? A comment ("above the line plus toggle button") would document the intent.
+- **Core.lua:15 / ObjectiveTracker.lua:3 [carryover]**
+  - `addonTable.ObjectiveTracker = {}` is created twice.
 
-## Summary
+- **ObjectiveTracker.lua:5-11 [carryover]**
+  - The fallback `SafeAfter` is dead, because Core always loads first.
 
-The addon has cleaned up several previously-flagged issues — campaign-quest tooltip enhancements landed cleanly, secret-value handling is now consistently routed through `addonTable.Secret` via `Secret.CanAccessValue` guards in the scenario timer block, and the `CHALLENGE_MODE_*` handlers now route through `ScheduleUpdateContent` instead of direct Show/Hide. The biggest *unaddressed* risks are still in the same family: `SecureHandlerStateTemplate` combat-lockdown blind spots on `trackerFrame` (the disable-branch `Hide`, the unguarded `SetSize`/`SetFrameStrata`, the drag-stop `SetPoint`, the `SetScale` on `ObjectiveTrackerFrame`), plus the `ApplyDefaults` reference-aliasing bug that quietly breaks Reset-to-Defaults whenever a user touches a color picker. Two new findings beyond the previous review: (1) `AcquireItem` can `CreateFrame("...SecureActionButtonTemplate")` and `SetFrameLevel` on it during combat when the pool grows, which will be blocked, and (2) the `tempObjectives` entry in the user-facing section-order list is a Potemkin row — its renderer is `function() end` and the actual rendering is hard-coded inline in `RenderQuests`, so reordering it has no effect. Once the combat-lockdown criticals and the defaults aliasing are resolved, the addon's remaining surface is mostly performance polish (ticker churn on settings change, full-rebuild distance updates, unbounded `questLineCache` and `itemPool`) and a substantial refactoring opportunity to reduce ~600 lines of mechanically-duplicated checkbox / color-swatch / quest-render code in `TrackerPanel.lua` and `ObjectiveTracker.lua`.
+- **ObjectiveTracker.lua:455-456 [carryover]**
+  - `SECTION_SPACING` / `ITEM_SPACING` constants are overwritten from the DB on every render.
+
+- **ObjectiveTracker.lua:646 [carryover, trivial]**
+  - `GetLocale()` is called twice in one expression.
+
+- **ObjectiveTracker.lua:1697, 1943 [carryover]**
+  - `SetHeight(1)` immediately before `Hide()` is redundant.
+
+- **ObjectiveTracker.lua:3103 [new, nit]**
+  - `trackerContentEmpty = ucState.yOffset == -5` depends on the starting offset. A rendered-row counter is sturdier.
+
+- **ObjectiveTracker.lua:3309-3338 [carryover]**
+  - Two startup frames (`f` and `hookFrame`) both register `PLAYER_LOGIN` and `PLAYER_ENTERING_WORLD`.
+  - `UpdateSettings` (forced state, backdrop rebuild) also re-runs 1s after every loading screen.
+
+- **ObjectiveTracker.lua:1409-1432 (`ReadQuestReputations`) [new, nit]**
+  - If nothing was selected beforehand (`previous == 0` or nil), the last quest read stays selected in the quest log.
+  - Restore `0` as well.
+
+- **LayoutIntegration.lua [new, nit]**
+  - Written as minified one-liners (`local _,addon=...`, chained statements), unlike every other file. Reformat for consistency.
+
+- **config/TrackerPanel.lua [carryover]**
+  - About 30 hand-written checkbox blocks and 7 hand-written colour-swatch blocks.
+  - `Helpers.CreateConfigCheckbox` and `Helpers.CreateColorSwatch` would remove most of the file, and the swatch helper is the natural place to fix the colour aliasing above.
+  - `panel` is still reassigned (now to each `CreatePage` body).
+  - Page heights are a hand-tuned table (lines 89-93).
+
+- **config/Helpers.lua:206 [carryover]**
+  - `BuildFontList()` (a `GetFonts()` scan) runs at load. Build it on the first font dropdown open instead.
+
+- **config/TrackerPanel.lua:21 [new, nit]**
+  - Each checkbox adds its own `OnSizeChanged` hook to the same parent page. One hook per page that refits all labels would do.
+
+- **tests/run.lua:478 [new, nit]**
+  - The compile list still includes the retired `utils/MapTaintGuard.lua`. That's harmless, but it implies the file is shipped.
+
+## Notes from the later feature work
+
+- **[new]** `ObjectiveTracker.lua` is close to Lua's 200-local limit for a file's top level: 194 after the feature work, with HEAD at 177. New helpers went into `do` blocks and the `RewardAPI` table to fit. Any further growth needs more grouping, or splitting renderers into their own files.
+
+## Fixed since baseline
+
+- **[fixed]** `ObjectiveTrackerFrame:SetScale(1)` in the disable path has been removed. Native suppression now uses `SetAlpha` plus a visibility state driver with weak side tables.
+- **[fixed]** `trackerFrame:Hide()` / `SetSize` / `SetFrameStrata` during combat: `UpdateSettings` now defers itself through `deferred` when in combat, and `ApplyTrackerState` only alpha-fades in combat.
+- **[fixed]** `OnDragStop` / resize in combat now defers `StopMovingOrSizing`.
+- **[fixed]** M+/raid `Hide()` stacked on an active state driver has been replaced by the `EvaluateTrackerState` / `ApplyTrackerState` state machine.
+- **[fixed]** Secure buttons created during combat: item buttons are now a separate `SecureActionButtonTemplate` pool, preallocated (16) and grown only out of combat. Assignment is skipped in combat.
+- **[fixed]** `Core.SafeAfter` now runs the callback inside `pcall` and handles secret error values.
+- **[fixed]** The `DisableTrackerMouse` recursive walk and its 0.5s ticker are gone.
+- **[fixed, partly]** Ticker churn: tickers now only cycle on state changes. However, `UpdateSettings` still forces a state change (see slider coalescing).
+- **[fixed]** The "Tooltip Preview" option no longer silently does nothing. It's greyed out and labelled as unavailable.
+- **[fixed]** The `timerType` unused-variable nit no longer applies: `timerType` is now used (scenario timers, 2538).
+
+## Withdrawn
+
+- **[withdrawn]** The suggestion to "defer `QuestMapFrame_OpenToQuestDetails` / achievement-frame opens with `C_Timer.After(0)`". It contradicts the project rule: timers defer execution but don't clear taint (`CLAUDE.md`, `utils/Deferred.lua`). The current code calls these directly, out of combat only, which is the documented approach.
+- **[withdrawn]** The `GetChecked()` "1 vs boolean" mix. The baseline already rated it "visually fine". The remaining handlers store whatever `GetChecked()` returns and every reader only tests truthiness, so it isn't worth a change on its own. Fold it into the checkbox-helper refactor if that happens.

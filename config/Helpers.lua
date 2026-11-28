@@ -140,6 +140,12 @@ if not StaticPopupDialogs["LUNA_OT_RESET_CONFIRM"] then
                 end
                 DeepCopyInto(addonTable.db, defaults)
             end
+            -- Per-character layout state resets too; favorites are kept.
+            local charDB = addonTable.charDB
+            if charDB then
+                charDB.collapsed = {}
+                charDB.zoneFilter = "all"
+            end
             ReloadUI()
         end,
         timeout = 0,

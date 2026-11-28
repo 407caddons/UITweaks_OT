@@ -169,17 +169,18 @@ function CreateFrame(kind, name, parent, template)
 end
 addon.db = { enabled = true, autoTrackQuests = true, restoreSuperTrack = true,
     activeQuestColor = { r = 0, g = 1, b = 0 }, completedObjectiveCheckmark = false }
+addon.charDB = { collapsed = {}, favoriteQuests = {}, zoneFilter = "all" }
 addon.Core = { SafeAfter = C_Timer.After }
 assert(loadfile("utils/Deferred.lua"))("test", addon)
 assert(loadfile("utils/QuestModel.lua"))("test", addon)
 assert(loadfile("utils/QuestFilter.lua"))("test", addon)
 assert(loadfile("utils/FilterBar.lua"))("test", addon)
 
--- Search/zone filter logic: AND terms, case-insensitive, secret-safe, zone modes.
+-- Search/zone filter logic: AND terms, case-insensitive, secret-safe, filter modes.
 do
     local F = addon.QuestFilter
-    local savedDB = addon.db
-    addon.db = {}
+    local savedCharDB = addon.charDB
+    addon.charDB = {}
     function GetRealZoneText() return "Durotar" end
     function GetZoneText() return "Razor Hill" end
     assert(not F.IsActive() and F.Matches({ "anything" }), "empty filter must match everything")
@@ -200,30 +201,90 @@ do
     F.SetZoneMode("here")
     assert(F.IsActive() and F.ZoneMatches("Durotar", here) and not F.ZoneMatches("Elwynn Forest", here))
     assert(not F.ZoneMatches(secret, here))
+    assert(addon.charDB.zoneFilter == "here", "filter choice persists in the per-character DB")
+    for _, mode in ipairs({ "done", "low" }) do
+        F.SetZoneMode(mode)
+        assert(F.GetZoneMode() == mode and F.IsActive(), "status chips are real filter modes")
+        assert(F.ZoneMatches("Elwynn Forest", here), "status chips do not filter by zone")
+    end
     F.SetZoneMode("Elwynn Forest")
-    assert(F.ZoneMatches("elwynn forest", here) and not F.ZoneMatches("Durotar", here))
-    assert(addon.db.zoneFilter == "Elwynn Forest", "zone choice persists in the DB")
-    F.SetZoneMode("all")
-    addon.db = savedDB
-    print("PASS: search terms, secret-safe matching, zone modes and persistence")
+    assert(F.GetZoneMode() == "all" and addon.charDB.zoneFilter == "all", "zone names are no longer modes")
+    addon.charDB.zoneFilter = "Elwynn Forest" -- saved by an older version
+    assert(F.GetZoneMode() == "all" and not F.IsActive(), "a stale saved zone must not leave a chip-less filter")
+    addon.charDB = savedCharDB
+    print("PASS: search terms, secret-safe matching, filter modes and per-character persistence")
 end
 
--- Search box + zone chips build and update on the frame mock without errors.
+-- Search box + the four filter chips build and update on the frame mock without errors.
 do
     local F = addon.QuestFilter
     local changes = 0
-    local savedDB = addon.db
-    addon.db = {}
+    local savedCharDB = addon.charDB
+    addon.charDB = {}
     local barFrame = addon.FilterBar.Create({}, frame(), function() changes = changes + 1 end)
     assert(barFrame and addon.FilterBar.Create({}, frame(), function() end) == barFrame, "bar is created once")
-    addon.FilterBar.Update({ all = 5, here = 2, hereName = "Durotar",
-        zones = { { name = "Elwynn Forest", count = 2 }, { name = "Orgrimmar", count = 1 } } })
-    F.SetZoneMode("Stranglethorn")
-    addon.FilterBar.Update({ all = 0, here = 0, hereName = "", zones = {} })
-    F.SetZoneMode("all")
-    addon.db = savedDB
+    addon.FilterBar.Update({ all = 5, here = 2, done = 1, low = 3, hereName = "Durotar" })
+    local chipScroll = barFrame.children[2]
+    local chipRow = chipScroll.child.children
+    assert(#chipRow == 4, "only All, Here, Completed and Low level chips exist")
+    local labels = {}
+    for i, chip in ipairs(chipRow) do labels[i] = chip.label.text end
+    assert(labels[1] == "All 5" and labels[2] == "Here 2" and labels[3] == "Completed 1" and labels[4] == "Low level 3")
+    chipRow[4].scripts.OnClick(chipRow[4])
+    assert(F.GetZoneMode() == "low" and changes == 1)
+    chipRow[4].scripts.OnClick(chipRow[4])
+    assert(F.GetZoneMode() == "all", "clicking the selected chip returns to All")
+    addon.FilterBar.Update({ all = 0, here = 0, hereName = "" })
+    addon.charDB = savedCharDB
     for i = #mutations, 1, -1 do mutations[i] = nil end -- bar layout is addon-owned, not under test below
     print("PASS: filter bar creation and chip updates")
+end
+
+-- Addon-owned quest menu: combat guard, two-click confirm, outside-click and combat close.
+assert(loadfile("utils/QuestMenu.lua"))("test", addon)
+do
+    function GetCursorPosition() return 100, 200 end
+    UIParent.GetEffectiveScale = function() return 1 end
+    local ran = {}
+    local entries = {
+        { text = "Super-track", func = function() ran[#ran + 1] = "track" end },
+        { text = "Share with party", disabled = true, func = function() ran[#ran + 1] = "share" end },
+        { text = "Abandon quest", confirm = "Click again to abandon", func = function() ran[#ran + 1] = "abandon" end },
+    }
+    combat = true
+    assert(addon.QuestMenu.Open("Quest", entries) == nil, "menu must not open in combat")
+    combat = false
+    local menu = addon.QuestMenu.Open("Quest", entries)
+    assert(menu and menu.shown and menu.events.GLOBAL_MOUSE_DOWN and menu.events.PLAYER_REGEN_DISABLED)
+    local menuRows = {}
+    for _, child in ipairs(menu.children) do
+        if child.kind == "Button" then menuRows[#menuRows + 1] = child end
+    end
+    assert(#menuRows == 3 and menuRows[1].label.text == "Super-track")
+    menuRows[2].scripts.OnClick(menuRows[2])
+    assert(#ran == 0 and menu.shown, "disabled entries do nothing")
+    menuRows[3].scripts.OnClick(menuRows[3])
+    assert(#ran == 0 and menu.shown and menuRows[3].label.text == "Click again to abandon",
+        "the first click on a destructive entry only arms it")
+    menuRows[3].scripts.OnClick(menuRows[3])
+    assert(ran[1] == "abandon" and not menu.shown, "the second click confirms and closes")
+    addon.QuestMenu.Open("Quest", entries)
+    assert(menuRows[3].label.text == "Abandon quest", "reopening disarms the confirmation")
+    menu.mouseOver = true
+    menu.scripts.OnEvent(menu, "GLOBAL_MOUSE_DOWN")
+    assert(menu.shown, "clicks inside keep the menu open")
+    menu.mouseOver = false
+    menu.scripts.OnEvent(menu, "GLOBAL_MOUSE_DOWN")
+    assert(not menu.shown and not next(menu.events), "an outside click closes and unregisters")
+    addon.QuestMenu.Open("Quest", { entries[1] })
+    assert(not menuRows[2].shown and not menuRows[3].shown, "unused rows are hidden")
+    menuRows[1].scripts.OnClick(menuRows[1])
+    assert(ran[2] == "track" and not menu.shown)
+    addon.QuestMenu.Open("Quest", entries)
+    menu.scripts.OnEvent(menu, "PLAYER_REGEN_DISABLED")
+    assert(not menu.shown, "entering combat closes the menu")
+    for i = #mutations, 1, -1 do mutations[i] = nil end -- menu layout is addon-owned, not under test below
+    print("PASS: quest menu combat guard, two-click confirm, disabled entries and closing")
 end
 
 assert(loadfile("ObjectiveTracker.lua"))("test", addon)
@@ -284,6 +345,33 @@ refresh()
 assert(row.Text.text == "Scenario: 7/10")
 assert(#mutations == 0, "combat refresh must not change secure attributes or anchors")
 print("PASS: combat progress, newly visible bars, completion, highlight changes, last-safe text")
+
+-- Optional bars on every objective, and tall bars only where layout reserved room.
+do
+    objectives[1].text, objectives[1].finished, objectives[1].numFulfilled = "2/5 Enemies", false, 2
+    local bars = frame()
+    bars.questID, bars.objectiveIndex, bars.released = 101, 1, false
+    bars.Text, bars.ProgressBar = frame(), frame()
+    wipe(pool); pool[1] = bars
+    selected = 202
+    combat = true
+    refresh()
+    assert(not bars.ProgressBar.shown, "by default only the super-tracked quest has bars")
+    addon.db.showAllObjectiveProgress = true
+    refresh()
+    assert(bars.ProgressBar.shown and bars.ProgressBar.value == 40 and bars.ProgressBar.alpha == 1,
+        "all-objectives mode shows bars on other quests too")
+    bars.ProgressBar:Hide()
+    addon.db.progressBarHeight = 8
+    refresh()
+    assert(not bars.ProgressBar.shown, "a tall bar must not overlay a row without reserved space")
+    bars.progressReserved = true
+    refresh()
+    assert(bars.ProgressBar.shown, "a row with reserved space can show a tall bar in combat")
+    addon.db.showAllObjectiveProgress, addon.db.progressBarHeight = nil, nil
+    wipe(pool); pool[1] = row -- the following tests continue in combat with the original row
+    print("PASS: optional all-objective bars and height-aware combat overlay")
+end
 
 local autoFrame
 for _, object in ipairs(frames) do
@@ -354,7 +442,7 @@ assert(#mutations == changes)
 print("PASS: delayed restoration is cancelled when disabled")
 
 addon.db.enabled = true
-addon.db.collapsed = {}
+addon.charDB.collapsed = {}
 combat = false
 selected = 0
 wipe(pool)
@@ -395,6 +483,23 @@ refresh()
 assert(scenarioRow.Text.text == "Enemies (7/10)", "new stage must not overwrite previous-stage row")
 assert(#mutations == beforeRefresh, "non-quest combat updates must not change secure layout")
 print("PASS: actual scenario, achievement and Traveler's Log combat bindings")
+
+-- Render time: a shown bar takes its own space below the objective text.
+do
+    combat = false
+    local addObjectives = upvalue(upvalue(renderers.worldQuests, "RenderSingleWQ"), "AddQuestObjectives")
+    upvalue(refresh, "questModel").BeginPass()
+    addon.db.showAllObjectiveProgress, addon.db.progressBarHeight = true, 6
+    state.yOffset = -5
+    addObjectives(101)
+    local objectiveRow = pool[#pool]
+    assert(objectiveRow.objectiveIndex == 1 and objectiveRow.progressReserved)
+    assert(objectiveRow.ProgressBar.shown and objectiveRow.ProgressBar.height == 6)
+    assert(objectiveRow.height == 16 + 7 and state.yOffset == -5 - 16 - 7,
+        "row and layout grow by the bar height plus a 1px gap")
+    addon.db.showAllObjectiveProgress, addon.db.progressBarHeight = nil, nil
+    print("PASS: progress bars reserve layout space at render time")
+end
 
 local suppression = upvalue(upvalue(update, "ApplyTrackerState"), "ApplyNativeTrackerSuppression")
 ObjectiveTrackerFrame = frame()
@@ -477,7 +582,7 @@ assert(loadfile("tests/modules.lua"))(addon, function(value) combat = value end)
 assert(loadfile("tests/config.lua"))(addon, frame)
 for _, path in ipairs({ "Core.lua", "ObjectiveTracker.lua", "utils/Secret.lua", "utils/MapTaintGuard.lua",
     "utils/Deferred.lua", "utils/QuestModel.lua", "utils/RepDebug.lua", "utils/QuestFilter.lua",
-    "utils/FilterBar.lua",
+    "utils/FilterBar.lua", "utils/QuestMenu.lua", "LayoutIntegration.lua",
     "config/Dropdown.lua",
     "config/Theme.lua", "config/Helpers.lua", "config/TrackerPanel.lua", "config/ConfigWindow.lua" }) do
     assert(loadfile(path))

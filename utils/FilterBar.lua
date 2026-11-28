@@ -1,5 +1,6 @@
--- Always-visible search box and horizontally scrolling zone chips shown above the
--- tracker list. Addon-owned frames only; the tracker supplies the data through
+-- Always-visible search box and a row of filter chips (All, Here, Completed,
+-- Low level) shown above the tracker list. The chip row scrolls horizontally
+-- when the tracker is too narrow to fit it. Addon-owned frames only; the tracker supplies the data through
 -- FilterBar.Update and is told about changes through the onChange callback.
 local _, addonTable = ...
 if addonTable.disabledByEllesmere then return end
@@ -160,35 +161,30 @@ function FilterBar.Create(parent, anchor, callback)
     return bar
 end
 
--- data = { all = n, here = n, hereName = "Zone", zones = { { name =, count = }, ... } }
+-- data = { all = n, here = n, done = n, low = n, hereName = "Zone" }
+local entries = {
+    { key = "all", label = "All", tip = "Show every tracked quest" },
+    { key = "here", label = "Here", tip = "Only quests in your current zone" },
+    { key = "done", label = "Completed", tip = "Only completed quests, ready to turn in" },
+    { key = "low", label = "Low level", tip = "Only low-level (grey) quests" },
+}
+
 function FilterBar.Update(data)
     if not bar or type(data) ~= "table" then return end
     local mode = Filter.GetZoneMode()
-    local entries = {
-        { key = "all", text = "All " .. data.all, tip = "Show every tracked quest" },
-        { key = "here", text = "Here " .. data.here,
-            tip = "Only quests in your current zone" .. ((data.hereName or "") ~= "" and (": " .. data.hereName) or "") },
-        { key = "done", text = "Completed " .. (data.done or 0), tip = "Only completed quests, ready to turn in" },
-    }
-    local haveMode = mode == "all" or mode == "here" or mode == "done"
-    for _, zone in ipairs(data.zones or {}) do
-        entries[#entries + 1] = { key = zone.name, text = zone.name .. " " .. zone.count, tip = zone.name }
-        if zone.name:lower() == mode:lower() then haveMode = true end
-    end
-    -- A saved zone with no matching quests must stay visible so it can be cleared.
-    if not haveMode then entries[#entries + 1] = { key = mode, text = mode .. " 0", tip = mode } end
+    local hereName = data.hereName or ""
+    entries[2].tip = "Only quests in your current zone" .. (hereName ~= "" and (": " .. hereName) or "")
 
     local x, selectedLeft, selectedRight = 0, nil, nil
     for index, entry in ipairs(entries) do
         local chip = AcquireChip(index)
         chip.key, chip.tip = entry.key, entry.tip
-        chip.label:SetText(entry.text)
+        chip.label:SetText(entry.label .. " " .. (data[entry.key] or 0))
         local width = (chip.label:GetStringWidth() or 40) + 14
         chip:SetWidth(width)
         chip:ClearAllPoints()
         chip:SetPoint("LEFT", chipContent, "LEFT", x, 0)
-        local selected = entry.key == mode or (entry.key:lower() == mode:lower() and mode ~= "all" and mode ~= "here" and mode ~= "done")
-        if selected then
+        if entry.key == mode then
             chip.bg:SetColorTexture(0.2, 0.45, 0.75, 0.85)
             chip.label:SetTextColor(1, 1, 1)
             selectedLeft, selectedRight = x, x + width

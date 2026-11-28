@@ -88,7 +88,7 @@ local DEFAULTS = {
     hideInMPlus = false,
     hideInRaid = false,
     autoTrackQuests = false,
-    rightClickSuperTrack = true,
+    rightClickMenu = true,
     shiftClickUntrack = true,
     clickOpenQuest = true,
     shiftClickLink = true,
@@ -99,7 +99,6 @@ local DEFAULTS = {
     showQuestCountdown = true,
     hideCompletedSubtasks = false,
     groupQuestsByZone = true,
-    zoneFilter = "all",
     groupQuestsByCampaign = false,
     worldQuestSortBy = "time",
     showQuestDistance = true,
@@ -122,14 +121,26 @@ local DEFAULTS = {
     objectiveCompletionSound = false,
     objectiveCompletionSoundID = 6197,
     showWQRewardIcons = true,
+    showQuestRewardIcons = true,
+    showAllObjectiveProgress = false,
+    progressBarHeight = 3,
     distanceUpdateInterval = 0,
     soundChannel = "Master",
     muteDefaultQuestSounds = false,
     restoreSuperTrack = true,
-    collapsed = {}
 }
 
-addonTable.Core.DEFAULTS = { tracker = DEFAULTS }
+-- Per-character state (LunaObjectiveTrackerCharDB): what this character has
+-- favorited, which groups it collapsed and which filter chip it uses.
+local CHAR_DEFAULTS = {
+    favoriteQuests = {},
+    collapsed = {},
+    zoneFilter = "all",
+}
+-- These keys were account-wide before the per-character DB existed.
+local MIGRATED_CHAR_KEYS = { "favoriteQuests", "collapsed", "zoneFilter" }
+
+addonTable.Core.DEFAULTS = { tracker = DEFAULTS, character = CHAR_DEFAULTS }
 
 local function ApplyDefaults(db, defaults)
     for key, value in pairs(defaults) do
@@ -146,8 +157,22 @@ end
 -- Integration detection & settings binding
 -- ============================================================
 
--- db is the live settings table used by all modules. Set on ADDON_LOADED.
+-- db is the live account-wide settings table used by all modules; charDB holds
+-- the per-character state. Both are set on ADDON_LOADED.
 addonTable.db = nil
+addonTable.charDB = nil
+
+-- The first character to load after the per-character DB was added takes over
+-- the old account-wide values; they are then removed from the account file so
+-- other characters start fresh. Runs once per character.
+local function MigrateCharacterState(accountDB, charDB)
+    if charDB.migrated then return end
+    for _, key in ipairs(MIGRATED_CHAR_KEYS) do
+        if charDB[key] == nil and accountDB[key] ~= nil then charDB[key] = accountDB[key] end
+        accountDB[key] = nil
+    end
+    charDB.migrated = true
+end
 
 local function OnEvent(self, event, loadedName)
     if event ~= "ADDON_LOADED" or loadedName ~= addonName then return end
@@ -156,8 +181,12 @@ local function OnEvent(self, event, loadedName)
     -- tracker DB. Settings migrated from main's old UIThingsDB.tracker persist
     -- here from prior sessions (they were continuously synced in older versions).
     LunaObjectiveTrackerDB = LunaObjectiveTrackerDB or {}
+    LunaObjectiveTrackerCharDB = LunaObjectiveTrackerCharDB or {}
+    MigrateCharacterState(LunaObjectiveTrackerDB, LunaObjectiveTrackerCharDB)
     ApplyDefaults(LunaObjectiveTrackerDB, DEFAULTS)
+    ApplyDefaults(LunaObjectiveTrackerCharDB, CHAR_DEFAULTS)
     addonTable.db = LunaObjectiveTrackerDB
+    addonTable.charDB = LunaObjectiveTrackerCharDB
 
     -- If the LunaUITweaks config API is available, inject our panel as a tab
     -- in the main config window. Works the same way as the Chat History and

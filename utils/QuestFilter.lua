@@ -1,8 +1,10 @@
 -- Search text and zone filter state for the tracker. Pure logic: no frames.
 -- The search box is AND-based: every whitespace separated term must appear
 -- somewhere in the quest's zone, title or objective text (case-insensitive).
--- The zone filter is "all", "here" (the player's current zone) or a zone name,
--- and is saved in the tracker DB; the search text is session-only.
+-- The filter mode is one of the chips: "all", "here" (the player's current
+-- zone), "done" (complete, ready to turn in) or "low" (grey/trivial level).
+-- It is saved per character; the search text is session-only. The tracker
+-- applies the "done" and "low" status checks; this module only matches zones.
 local _, addonTable = ...
 if addonTable.disabledByEllesmere then return end
 
@@ -45,15 +47,19 @@ function Filter.Matches(parts)
     return true
 end
 
+local MODES = { all = true, here = true, done = true, low = true }
+
+-- Anything else (e.g. a zone name saved by an older version, when zone chips
+-- existed) falls back to "all" so no filter can be left without a chip.
 function Filter.GetZoneMode()
-    local db = addonTable.db
-    local mode = db and db.zoneFilter
-    if type(mode) ~= "string" or mode == "" then return "all" end
+    local charDB = addonTable.charDB
+    local mode = charDB and charDB.zoneFilter
+    if not MODES[mode] then return "all" end
     return mode
 end
 
 function Filter.SetZoneMode(mode)
-    if addonTable.db then addonTable.db.zoneFilter = mode or "all" end
+    if addonTable.charDB then addonTable.charDB.zoneFilter = MODES[mode] and mode or "all" end
 end
 
 function Filter.IsActive()
@@ -80,10 +86,7 @@ function Filter.GetHereNames()
 end
 
 function Filter.ZoneMatches(zoneName, hereNames)
-    local mode = Filter.GetZoneMode()
-    if mode == "all" or mode == "done" then return true end
+    if Filter.GetZoneMode() ~= "here" then return true end
     if not CanUse(zoneName) then return false end
-    local lowered = zoneName:lower()
-    if mode == "here" then return hereNames ~= nil and hereNames[lowered] == true end
-    return lowered == mode:lower()
+    return hereNames ~= nil and hereNames[zoneName:lower()] == true
 end
