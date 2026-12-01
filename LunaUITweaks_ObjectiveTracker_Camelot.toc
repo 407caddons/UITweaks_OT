@@ -2,7 +2,7 @@
 ## Title: |cff00ff96Luna's UI Tweaks|r - Objective Tracker
 ## Notes: Custom objective tracker with quest/WQ/achievement tracking, super-track restore, and more. WoW Forever build.
 ## Author: 407c
-## Version: 1.6.0
+## Version: 1.6.1
 ## X-Curse-Project-ID: 1493891
 ## SavedVariables: LunaObjectiveTrackerDB
 ## SavedVariablesPerCharacter: LunaObjectiveTrackerCharDB
@@ -23,11 +23,22 @@ utils\QuestModel.lua
 utils\QuestFilter.lua
 utils\FilterBar.lua
 utils\QuestMenu.lua
+utils\QuestRewards.lua
+utils\RowPreview.lua
 
 # Config helpers (standalone mode only; when LunaUITweaks present, uses API helpers)
 config\Theme.lua
 config\Dropdown.lua
 config\Helpers.lua
+config\TrackerWidgets.lua
+config\pages\General.lua
+config\pages\Sorting.lua
+config\pages\Display.lua
+config\pages\Behavior.lua
+config\pages\Sounds.lua
+config\pages\Layout.lua
+config\pages\Fonts.lua
+config\pages\Colors.lua
 config\TrackerPanel.lua
 config\ConfigWindow.lua
 

@@ -12,7 +12,7 @@ Runs standalone; when the main LunaUITweaks addon is present, registers its conf
 - `.codex/link-addons.sh` symlinks this folder into another install (e.g. `_forever_`) so both clients share the same source. WTF settings stay separate.
 - APIs differ between the two clients. Feature-detect (`if C_Foo and C_Foo.Bar then`) instead of assuming an API exists. `/lotrep` exists to probe the quest-reputation APIs on each client.
 - **Language:** Lua 5.1 (WoW's embedded interpreter)
-- **200-local limit:** Lua allows at most 200 locals in a file's top level. `ObjectiveTracker.lua` is close to it. Put new helpers in `do ... end` blocks (exposing only what's needed) or group related values in a table (e.g. `RewardAPI`). The compile test fails with "too many local variables" if this is exceeded.
+- **200-local limit:** Lua allows at most 200 locals in a file's top level. `ObjectiveTracker.lua` is close to it. Put new helpers in `do ... end` blocks (exposing only what's needed) or group related values in a table (or move self-contained code to its own `utils/` file, as with `QuestRewards`). The compile test fails with "too many local variables" if this is exceeded.
 - **No build step.** Pure Lua, loaded directly by the WoW client on `/reload`.
 
 ## File Map (TOC load order)
@@ -26,7 +26,9 @@ Runs standalone; when the main LunaUITweaks addon is present, registers its conf
 | `utils/QuestFilter.lua` | Search terms and filter-mode logic (pure, no frames). Modes are whitelisted: `all`, `here`, `done`, `low`. |
 | `utils/FilterBar.lua` | Search box and the All / Here / Completed / Low level chips above the list (addon-owned frames) |
 | `utils/QuestMenu.lua` | Addon-owned right-click quest menu (no Blizzard menu/dropdown/StaticPopup APIs). Opens at the cursor out of combat; destructive entries need a second click. |
-| `config/Theme.lua`, `Dropdown.lua`, `Helpers.lua`, `TrackerPanel.lua`, `ConfigWindow.lua` | Standalone config window and the Tracker panel. The panel is reused as a tab when the main addon is present. |
+| `utils/QuestRewards.lua` | Quest reward readers with their own caches: reputation text, reward icons for regular quests, world-quest reward icon, and `WithSelectedQuest`. Pure data, no frames. |
+| `utils/RowPreview.lua` | Hover tooltip for tracker rows (`RowPreview.New(getObjectives)` returns `Show`/`Hide`), drawn into the addon-owned `LunaObjectiveTrackerPreviewTooltip`. |
+| `config/Theme.lua`, `Dropdown.lua`, `Helpers.lua`, `TrackerWidgets.lua`, `pages/*.lua`, `TrackerPanel.lua`, `ConfigWindow.lua` | Standalone config window and the Tracker panel. `TrackerPanel.lua` builds the scroll container and calls one builder per page from `pages/` (General, Sorting, Display, Behavior, Sounds, Layout, Fonts, Colors) with a `{ tab, UpdateTracker }` context; shared widgets are in `TrackerWidgets.lua`. A new page needs a file, a TOC line in both TOCs, and an entry in `PAGES` and the `heights` table. The panel is reused as a tab when the main addon is present. |
 | `ObjectiveTracker.lua` | The tracker: rendering, section renderers, secure item buttons, native tracker suppression, events, tickers |
 | `LayoutIntegration.lua` | Optional shared Layout Mode participant. No-op without the main addon. |
 | `utils/RepDebug.lua` | `/lotrep` debug dump of quest-reputation APIs |
@@ -54,6 +56,7 @@ Runs standalone; when the main LunaUITweaks addon is present, registers its conf
 - **Tests:** `python3 tests/run.py` (this machine has no `lua` binary; `lua tests/run.lua` works where one exists).
   - The suite mocks WoW APIs. Run it after changes and add a test when changing combat/deferred/secure-button behaviour.
   - New shipped Lua files must be added to the compile list at the bottom of `tests/run.lua`.
+  - `tests/panel.lua` (own Lua state) builds the whole settings panel against a recording mock, fires every control handler, and checks both TOCs list the same files and every `config/` file is in the TOC.
   - The mocks **cannot** reproduce taint, real secret values, or protected-frame propagation, so in-game `/reload` testing is still required.
 - **Release:** pushing a `v*` tag runs `.github/workflows/release.yml` (BigWigs packager → CurseForge).
 
@@ -87,11 +90,11 @@ WoW's secure execution model taints addon code that touches Blizzard's protected
 - **Timers do not clear taint.** `C_Timer.After` defers execution; it does not make addon code secure or remove taint from anything that code set. Never use a timer as a "taint fix".
 - **Never add frames to `UISpecialFrames`.** `CloseAllWindows` (Escape and every loading screen) would read an addon-written entry and taint the chain, breaking the native tracker. The config window closes on Escape through its own `OnKeyDown`. A test enforces this.
 - **Tooltips:**
-  - Row previews (`ShowRowPreview`) draw into the addon-owned `LunaObjectiveTrackerPreviewTooltip`, never `GameTooltip`, because `GameTooltip`'s widget pools are shared with Area-POI tooltips.
+  - Row previews (`utils/RowPreview.lua`) draw into the addon-owned `LunaObjectiveTrackerPreviewTooltip`, never `GameTooltip`, because `GameTooltip`'s widget pools are shared with Area-POI tooltips.
   - Use `SetOwner` + `SetText`/`AddLine` only. Never `SetHyperlink` or other data setters, on either tooltip.
   - `ReleaseItems` hides the preview because rows are reused.
 - **Menus and confirmations:** use addon-owned frames (`QuestMenu`, `config/Dropdown.lua`). Don't add new `StaticPopupDialogs` entries or use `MenuUtil`/`UIDropDownMenu`. Confirm destructive actions inside the menu.
-- **Quest-log selection:** reward and reputation APIs read the selected quest on Forever. Use `WithSelectedQuest(questID, reader)`, which selects briefly, restores the previous selection, runs out of combat only and must be cached (empty and failed reads included), so nothing re-selects on every render.
+- **Quest-log selection:** reward and reputation APIs read the selected quest on Forever. Use `QuestRewards.WithSelectedQuest(questID, reader)` (`utils/QuestRewards.lua`), which selects briefly, restores the previous selection, runs out of combat only and must be cached (empty and failed reads included), so nothing re-selects on every render.
 - `C_SuperTrack.SetSuperTrackedQuestID`, `C_QuestLog.AddQuestWatch`/`RemoveQuestWatch` etc. are C-side state and do not carry taint, so auto-track and super-track restore are safe.
 
 ### Native Tracker Suppression

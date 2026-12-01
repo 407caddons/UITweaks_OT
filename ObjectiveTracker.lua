@@ -12,6 +12,7 @@ end
 
 local Secret = addonTable.Secret
 local Filter = addonTable.QuestFilter
+local QuestRewards = addonTable.QuestRewards
 
 -- Read-only local API facades: Blizzard's globals and pooled frames are never
 -- patched. Inaccessible snapshots are skipped, not coerced to "completed".
@@ -21,6 +22,7 @@ C_QuestLog.GetQuestObjectives = Secret.QueryRows(_G.C_QuestLog.GetQuestObjective
     { "text", "finished", "numFulfilled", "numRequired", "type" })
 local questModel = addonTable.QuestModel.New(C_QuestLog.GetQuestObjectives)
 C_QuestLog.GetQuestObjectives = questModel.GetObjectives
+local RowPreview = addonTable.RowPreview.New(C_QuestLog.GetQuestObjectives)
 local deferred = addonTable.Deferred.New(function(err)
     local message = Secret.CanAccessValue(err) and tostring(err) or "inaccessible error value"
     print("|cffff0000Luna deferred work:|r " .. message)
@@ -43,16 +45,6 @@ local GetAchievementNumCriteria = Secret.WrapQuery(GetAchievementNumCriteria, 0)
 local GetAchievementCriteriaInfo = Secret.WrapQuery(GetAchievementCriteriaInfo)
 local GetQuestLogSpecialItemInfo = Secret.WrapQuery(GetQuestLogSpecialItemInfo)
 local GetQuestLogIsAutoComplete = Secret.WrapQuery(GetQuestLogIsAutoComplete)
--- Quest reward queries, grouped to stay under Lua's 200-local limit for this file.
-local RewardAPI = {
-    NumRewards = Secret.WrapQuery(GetNumQuestLogRewards, 0),
-    Money = Secret.WrapQuery(GetQuestLogRewardMoney, 0),
-    RewardInfo = Secret.WrapQuery(GetQuestLogRewardInfo),
-    NumChoices = Secret.WrapQuery(GetNumQuestLogChoices, 0),
-    ChoiceInfo = Secret.WrapQuery(GetQuestLogChoiceInfo),
-    NumCurrencies = Secret.WrapQuery(GetNumQuestLogRewardCurrencies, 0),
-    CurrencyInfo = Secret.WrapQuery(GetQuestLogRewardCurrencyInfo),
-}
 local GetWorldElapsedTimers = Secret.WrapQuery(GetWorldElapsedTimers)
 local GetWorldElapsedTime = Secret.WrapQuery(GetWorldElapsedTime)
 
@@ -539,29 +531,10 @@ local function SyncQuestItemControls()
     end
 end
 
--- Row tooltip preview frame (created on first hover).
--- Uses an addon-owned tooltip, never GameTooltip: GameTooltip's widget pools
--- are shared with Area-POI tooltips, and anything this addon builds there runs
--- tainted. Plain SetText/AddLine only; never SetHyperlink or other data setters.
-local GetPreviewTooltip, HideRowPreview
-do
-    local previewTooltip
-    GetPreviewTooltip = function()
-        if not previewTooltip then
-            previewTooltip = CreateFrame("GameTooltip", "LunaObjectiveTrackerPreviewTooltip", UIParent,
-                "GameTooltipTemplate")
-        end
-        return previewTooltip
-    end
-    HideRowPreview = function()
-        if previewTooltip then previewTooltip:Hide() end
-    end
-end
-
 local function ReleaseItems()
     local inCombat = InCombatLockdown()
     -- Rows are reused, so a preview must not outlive the row it describes.
-    HideRowPreview()
+    RowPreview.Hide()
     if not inCombat then ReleaseQuestItemButtons() end
     for _, btn in ipairs(itemPool) do
         btn.released = true
@@ -701,26 +674,6 @@ end
 local trackerQuests, untrackedQuests = {}, {}
 local function GetUntrackedSuffix(questID)
     return untrackedQuests[questID] and " |cFF777777(not tracked)|r" or ""
-end
-
-local function GetWQRewardIcon(questID)
-    if not addonTable.db.showWQRewardIcons then return "" end
-    local ok, numRewards = pcall(function() return RewardAPI.NumRewards(questID) end)
-    numRewards = ok and numRewards or 0
-    local currencies = {}
-    if C_QuestLog.GetQuestRewardCurrencies then
-        local cOk, result = pcall(C_QuestLog.GetQuestRewardCurrencies, questID)
-        if cOk and result then currencies = result end
-    end
-    local goldReward = 0
-    if RewardAPI.Money then
-        local gOk, result = pcall(RewardAPI.Money, questID)
-        if gOk and result then goldReward = result end
-    end
-    if numRewards > 0 then return "|TInterface\\Minimap\\Tracking\\Banker:0|t " end
-    if #currencies > 0 then return "|TInterface\\Minimap\\Tracking\\Auctioneer:0|t " end
-    if goldReward > 0 then return "|TInterface\\MoneyFrame\\UI-GoldIcon:0|t " end
-    return ""
 end
 
 local function GetTimeLeftString(questID)
@@ -908,7 +861,6 @@ end
 -- Quest/objective completion sound tracking
 local prevObjectiveState = {}
 local prevQuestComplete = {}
-local tooltipMembers = {}
 
 -- Super-track restore
 local savedSuperTrackedQuestID = nil
@@ -1223,183 +1175,6 @@ local function ScheduleUpdateContent()
     end)
 end
 
--- ============================================================
--- Row tooltip preview
--- ============================================================
--- See GetPreviewTooltip (above ReleaseItems) for why this is addon-owned.
-local function ShowRowPreview(self)
-    local tip = GetPreviewTooltip()
-    if self.questID then
-        tip:SetOwner(self, "ANCHOR_TOPRIGHT", 5, 0)
-        -- Never use tip:SetHyperlink here. Quest and
-        -- achievement hyperlinks may build shared UI-widget frames
-        -- while execution is tainted by this addon. Blizzard later
-        -- reuses those frames for Area-POI tooltips, where secret
-        -- FontString measurements then fail. Plain text does not
-        -- acquire anything from the shared widget pool.
-        local title = C_QuestLog.GetTitleForQuestID(self.questID)
-        if not Secret.CanAccessValue(title) then title = nil end
-        tip:SetText(title or QUEST_LOG or "Quest", 1, 0.82, 0)
-        local objectives = C_QuestLog.GetQuestObjectives(self.questID)
-        if objectives then
-            for _, obj in ipairs(objectives) do
-                if obj.text and Secret.CanAccessValue(obj.text) and obj.text ~= "" then
-                    if obj.finished then
-                        tip:AddLine(obj.text, 0.5, 0.5, 0.5)
-                    else
-                        tip:AddLine(obj.text, 0.8, 0.8, 0.8)
-                    end
-                end
-            end
-        end
-        if IsInGroup() then
-            wipe(tooltipMembers)
-            local maxUnit = IsInRaid() and 40 or 4
-            local prefix = IsInRaid() and "raid" or "party"
-            for i = 1, maxUnit do
-                local unit = prefix .. i
-                if UnitExists(unit) and not UnitIsUnit(unit, "player") then
-                    if C_QuestLog.IsUnitOnQuest(unit, self.questID) then
-                        local name = Secret.SafeUnitName(unit)
-                        if name then
-                            local _, classEn = Secret.SafeUnitClass(unit)
-                            local color = classEn and RAID_CLASS_COLORS[classEn]
-                            local r, g, b = 1, 1, 1
-                            if color then r, g, b = color.r, color.g, color.b end
-                            table.insert(tooltipMembers, { name = name, r = r, g = g, b = b })
-                        end
-                    end
-                end
-            end
-            if #tooltipMembers > 0 then
-                tip:AddLine(" ")
-                tip:AddLine("Party Members on Quest:")
-                for _, m in ipairs(tooltipMembers) do
-                    tip:AddLine(m.name, m.r, m.g, m.b)
-                end
-            end
-        end
-        local showedChain = false
-        if C_CampaignInfo and C_CampaignInfo.GetCampaignID then
-            local campaignID = C_CampaignInfo.GetCampaignID(self.questID)
-            if campaignID and campaignID > 0 then
-                local info = C_CampaignInfo.GetCampaignInfo and
-                    C_CampaignInfo.GetCampaignInfo(campaignID)
-                local chapterIDs = info and info.chapterIDs
-                if chapterIDs and #chapterIDs > 0 then
-                    local currentChapterID = C_CampaignInfo.GetCurrentChapterID and
-                        C_CampaignInfo.GetCurrentChapterID(campaignID)
-                    tip:AddLine(" ")
-                    tip:AddLine(((info and info.name) or "Campaign") .. " Chapters:")
-                    for _, cid in ipairs(chapterIDs) do
-                        local chapter = C_CampaignInfo.GetCampaignChapterInfo and
-                            C_CampaignInfo.GetCampaignChapterInfo(cid)
-                        if chapter and chapter.name then
-                            local r, g, b
-                            if chapter.isComplete then
-                                r, g, b = 0, 1, 0
-                            elseif cid == currentChapterID then
-                                r, g, b = 1, 1, 0
-                            else
-                                r, g, b = 1, 0.2, 0.2
-                            end
-                            tip:AddLine("  " .. chapter.name, r, g, b)
-                        end
-                    end
-                    showedChain = true
-                end
-            end
-        end
-        if not showedChain and C_QuestLine and C_QuestLine.GetQuestLineInfo and C_QuestLine.GetQuestLineQuests then
-            local quMap = GetQuestUiMapID and GetQuestUiMapID(self.questID) or 0
-            local plMap = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player") or 0
-            local mapID = (quMap and quMap > 0) and quMap or plMap
-            local lineInfo = mapID > 0 and C_QuestLine.GetQuestLineInfo(self.questID, mapID) or nil
-            if not lineInfo and plMap > 0 and plMap ~= mapID then
-                lineInfo = C_QuestLine.GetQuestLineInfo(self.questID, plMap)
-            end
-            local lineQuests = lineInfo and lineInfo.questLineID and
-                C_QuestLine.GetQuestLineQuests(lineInfo.questLineID)
-            if lineQuests and #lineQuests > 0 then
-                local currentIdx
-                for i, qID in ipairs(lineQuests) do
-                    if qID == self.questID then
-                        currentIdx = i; break
-                    end
-                end
-                tip:AddLine(" ")
-                tip:AddLine((lineInfo.questLineName or "Quest Line") .. ":")
-                for i, qID in ipairs(lineQuests) do
-                    local title = C_QuestLog.GetTitleForQuestID and C_QuestLog.GetTitleForQuestID(qID)
-                    if (not title or title == "") and C_QuestLog.RequestLoadQuestByID then
-                        C_QuestLog.RequestLoadQuestByID(qID)
-                        title = "Quest " .. qID
-                    end
-                    local isFlaggedDone = C_QuestLog.IsQuestFlaggedCompleted and
-                        C_QuestLog.IsQuestFlaggedCompleted(qID)
-                    local isOn = C_QuestLog.IsOnQuest and C_QuestLog.IsOnQuest(qID)
-                    local r, g, b
-                    if qID == self.questID or isOn then
-                        r, g, b = 1, 1, 0
-                    elseif isFlaggedDone or (currentIdx and i < currentIdx) then
-                        r, g, b = 0, 1, 0
-                    else
-                        r, g, b = 1, 0.2, 0.2
-                    end
-                    tip:AddLine("  " .. title, r, g, b)
-                end
-            end
-        end
-        tip:Show()
-    elseif self.achieID then
-        tip:SetOwner(self, "ANCHOR_TOPRIGHT", 5, 0)
-        local _, name, _, _, _, _, _, description = GetAchievementInfo(self.achieID)
-        if not Secret.CanAccessValue(name) then name = nil end
-        if not Secret.CanAccessValue(description) then description = nil end
-        tip:SetText(name or ACHIEVEMENTS or "Achievement", 1, 0.82, 0)
-        if description and description ~= "" then
-            tip:AddLine(description, 0.8, 0.8, 0.8, true)
-        end
-        local numCriteria = GetAchievementNumCriteria(self.achieID) or 0
-        for i = 1, numCriteria do
-            local criteria, _, criterionDone = GetAchievementCriteriaInfo(self.achieID, i)
-            if criteria and Secret.CanAccessValue(criteria) and criteria ~= "" then
-                if criterionDone then
-                    tip:AddLine(criteria, 0.5, 1, 0.5)
-                else
-                    tip:AddLine(criteria, 0.8, 0.8, 0.8)
-                end
-            end
-        end
-        tip:Show()
-    elseif self.perksActivityID then
-        tip:SetOwner(self, "ANCHOR_TOPRIGHT", 5, 0)
-        local allActivities = C_PerksActivities.GetPerksActivitiesInfo()
-        if allActivities and allActivities.activities then
-            for _, activity in ipairs(allActivities.activities) do
-                if activity.ID == self.perksActivityID then
-                    tip:AddLine(activity.activityName, 1, 1, 1)
-                    if activity.description and activity.description ~= "" then
-                        tip:AddLine(activity.description, nil, nil, nil, true)
-                    end
-                    if activity.requirementsList and #activity.requirementsList > 0 then
-                        tip:AddLine(" ")
-                        for _, req in ipairs(activity.requirementsList) do
-                            if req.requirementText then
-                                local r, g, b = 1, 1, 1
-                                if req.completed then r, g, b = 0, 1, 0 end
-                                tip:AddLine(req.requirementText, r, g, b)
-                            end
-                        end
-                    end
-                    break
-                end
-            end
-        end
-        tip:Show()
-    end
-end
-
 local function AddLine(text, isHeader, questID, achieID, isObjective, overrideColor, perksActivityID, isMetadata)
     local btn = AcquireItem()
     btn:Show()
@@ -1541,8 +1316,8 @@ local function AddLine(text, isHeader, questID, achieID, isObjective, overrideCo
             end
 
             if addonTable.db.showTooltipPreview and (questID or achieID or perksActivityID) then
-                btn:SetScript("OnEnter", ShowRowPreview)
-                btn:SetScript("OnLeave", HideRowPreview)
+                btn:SetScript("OnEnter", RowPreview.Show)
+                btn:SetScript("OnLeave", RowPreview.Hide)
             else
                 btn:SetScript("OnEnter", nil)
                 btn:SetScript("OnLeave", nil)
@@ -1604,126 +1379,6 @@ do
     end
 end
 
--- ============================================================
--- Reputation rewards
--- ============================================================
--- Measured on Forever (interface 16001): GetNumQuestLogRewardFactions() and
--- GetQuestLogRewardFactionInfo(i) read the quest selected in the quest log (their
--- extra arguments are ignored) and return factionID, rewardValue, where
--- rewardValue is 100x the amount the quest window shows (10000 -> +100).
-local REP_VALUE_DIVISOR = 100
-local REP_MAX_ENTRIES = 8
-local REP_RECHECK_EMPTY = 300
-local repCache = {}
-
-local function GetFactionNameByID(factionID)
-    if C_Reputation and C_Reputation.GetFactionDataByID then
-        local ok, data = pcall(C_Reputation.GetFactionDataByID, factionID)
-        if ok and type(data) == "table" and Secret.CanAccessValue(data.name) and type(data.name) == "string" then
-            return data.name
-        end
-    end
-    if GetFactionInfoByID then
-        local ok, name = pcall(GetFactionInfoByID, factionID)
-        if ok and Secret.CanAccessValue(name) and type(name) == "string" then return name end
-    end
-    return "Faction " .. factionID
-end
-
--- Several reward APIs read the quest selected in the quest log (on Forever
--- they ignore any questID argument). Select the quest briefly, run reader and
--- restore the previous selection. Out of combat only; callers cache results
--- because rewards never change. Returns nil if the reader errors.
-local function WithSelectedQuest(questID, reader)
-    local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
-    if not logIndex or logIndex == 0 or not C_QuestLog.SetSelectedQuest then return nil end
-    local previous = C_QuestLog.GetSelectedQuest and C_QuestLog.GetSelectedQuest()
-    local switched = previous ~= questID
-    if switched then C_QuestLog.SetSelectedQuest(questID) end
-    local ok, result = pcall(reader, questID)
-    if switched and previous and previous ~= 0 then C_QuestLog.SetSelectedQuest(previous) end
-    if ok then return result end
-end
-
-local function ReadQuestReputations()
-    local parts = {}
-    local num = GetNumQuestLogRewardFactions()
-    if type(num) ~= "number" or not Secret.CanAccessValue(num) then return "" end
-    for i = 1, math.min(num, REP_MAX_ENTRIES) do
-        local factionID, value = GetQuestLogRewardFactionInfo(i)
-        if type(factionID) == "number" and type(value) == "number"
-            and Secret.CanAccessValue(factionID) and Secret.CanAccessValue(value)
-            and factionID > 0 and value ~= 0 then
-            local amount = math.floor(value / REP_VALUE_DIVISOR + 0.5)
-            local color = amount < 0 and "FFFF6666" or "FF66CC66"
-            parts[#parts + 1] = string.format("|c%s%+d|r %s", color, amount, GetFactionNameByID(factionID))
-        end
-    end
-    return table.concat(parts, ", ")
-end
-
-local function GetQuestRepString(questID)
-    if not addonTable.db.showQuestReputation then return "" end
-    if not (GetNumQuestLogRewardFactions and GetQuestLogRewardFactionInfo and C_QuestLog.SetSelectedQuest) then
-        return ""
-    end
-    local entry = repCache[questID]
-    if entry and (entry.text ~= "" or GetTime() - entry.time < REP_RECHECK_EMPTY) then return entry.text end
-    if InCombatLockdown() then return entry and entry.text or "" end
-    -- A failed read is cached as empty too, so it isn't re-selected every render.
-    local text = WithSelectedQuest(questID, ReadQuestReputations) or ""
-    repCache[questID] = { text = text, time = GetTime() }
-    return text
-end
-
--- ============================================================
--- Reward icons for regular quests
--- ============================================================
--- Shows the first reward item's own icon (then a choice item, then currency,
--- then gold). The questID is passed for Retail; Forever reads the selection.
-local rewardIconCache = {}
-local GetQuestRewardIcon
-do
-    local function TextureIcon(texture)
-        if (type(texture) == "number" or type(texture) == "string") and texture ~= "" and texture ~= 0 then
-            return "|T" .. texture .. ":0|t "
-        end
-    end
-
-    local function ReadQuestRewardIcon(questID)
-        if RewardAPI.RewardInfo and RewardAPI.NumRewards and (RewardAPI.NumRewards(questID) or 0) > 0 then
-            local icon = TextureIcon(select(2, RewardAPI.RewardInfo(1, questID)))
-            if icon then return icon end
-        end
-        if RewardAPI.ChoiceInfo and RewardAPI.NumChoices and (RewardAPI.NumChoices(questID) or 0) > 0 then
-            local icon = TextureIcon(select(2, RewardAPI.ChoiceInfo(1)))
-            if icon then return icon end
-        end
-        if C_QuestLog.GetQuestRewardCurrencies then
-            local currencies = C_QuestLog.GetQuestRewardCurrencies(questID)
-            local first = type(currencies) == "table" and currencies[1]
-            if first then return TextureIcon(first.texture) or "|TInterface\\Minimap\\Tracking\\Auctioneer:0|t " end
-        elseif RewardAPI.CurrencyInfo and RewardAPI.NumCurrencies and (RewardAPI.NumCurrencies() or 0) > 0 then
-            return TextureIcon(select(2, RewardAPI.CurrencyInfo(1)))
-                or "|TInterface\\Minimap\\Tracking\\Auctioneer:0|t "
-        end
-        if RewardAPI.Money and (RewardAPI.Money(questID) or 0) > 0 then return "|TInterface\\MoneyFrame\\UI-GoldIcon:0|t " end
-        return ""
-    end
-
-    GetQuestRewardIcon = function(questID)
-        if not addonTable.db.showQuestRewardIcons then return "" end
-        local entry = rewardIconCache[questID]
-        -- Empty results are rechecked later: reward data can arrive after the quest.
-        if entry and (entry.text ~= "" or GetTime() - entry.time < REP_RECHECK_EMPTY) then return entry.text end
-        if InCombatLockdown() then return entry and entry.text or "" end
-        -- A failed read is cached as empty too, so it isn't re-selected every render.
-        local text = WithSelectedQuest(questID, ReadQuestRewardIcon) or ""
-        rewardIconCache[questID] = { text = text, time = GetTime() }
-        return text
-    end
-end
-
 -- Metadata stays separate from the title so long quest names wrap cleanly.
 local function AddQuestMetadata(questID, isWorldQuest)
     local metadata = isWorldQuest and "" or GetQuestLineString(questID)
@@ -1743,11 +1398,11 @@ local function AddQuestMetadata(questID, isWorldQuest)
         end
     end
     if not isWorldQuest then
-        local rep = GetQuestRepString(questID)
+        local rep = QuestRewards.GetReputationText(questID)
         if rep ~= "" then
             local repRow = AddLine("Rep: " .. rep, false, nil, nil, true, nil, nil, true)
             repRow.combatRefresh = function()
-                local current = GetQuestRepString(questID)
+                local current = QuestRewards.GetReputationText(questID)
                 if current ~= "" then return "Rep: " .. current end
             end
         end
@@ -2291,7 +1946,7 @@ local function RenderSingleWQ(questID, superTrackedQuestID)
         local title = C_QuestLog.GetTitleForQuestID(questID)
         if title then
             ucState.filterMatches = ucState.filterMatches + 1
-            title = GetWQRewardIcon(questID) .. GetQuestTypePrefix(questID) .. title
+            title = QuestRewards.GetWorldQuestIcon(questID) .. GetQuestTypePrefix(questID) .. title
             local color = nil
             if questID == superTrackedQuestID then
                 color = addonTable.db.activeQuestColor
@@ -2394,7 +2049,7 @@ local function BuildQuestRenderers(superTrackedQuestID)
                 local title = C_QuestLog.GetTitleForQuestID(questID)
                 if title then
                     ucState.filterMatches = ucState.filterMatches + 1
-                    title = GetQuestRewardIcon(questID) .. GetQuestTypePrefix(questID) .. title
+                    title = QuestRewards.GetIcon(questID) .. GetQuestTypePrefix(questID) .. title
                         .. GetQuestLevelSuffix(questID) .. GetUntrackedSuffix(questID)
                     local color = nil
                     if questID == superTrackedQuestID then
@@ -3009,7 +2664,7 @@ local function RenderCampaignQuests()
         local title = C_QuestLog.GetTitleForQuestID(questID)
         if title then
             ucState.filterMatches = ucState.filterMatches + 1
-            title = GetQuestRewardIcon(questID) .. GetQuestTypePrefix(questID) .. title
+            title = QuestRewards.GetIcon(questID) .. GetQuestTypePrefix(questID) .. title
                 .. GetQuestLevelSuffix(questID) .. GetUntrackedSuffix(questID)
             local color
             if questID == superTrackedQuestID then
@@ -3508,8 +3163,7 @@ SetupTrackerEvents = function()
                 pendingAutoTrack[questID] = nil
                 prevObjectiveState[questID] = nil
                 prevQuestComplete[questID] = nil
-                repCache[questID] = nil
-                rewardIconCache[questID] = nil
+                QuestRewards.Forget(questID)
                 if savedSuperTrackedQuestID == questID then
                     savedSuperTrackedQuestID = nil
                 end

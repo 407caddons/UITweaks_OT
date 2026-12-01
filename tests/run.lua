@@ -287,6 +287,8 @@ do
     print("PASS: quest menu combat guard, two-click confirm, disabled entries and closing")
 end
 
+assert(loadfile("utils/QuestRewards.lua"))("test", addon)
+assert(loadfile("utils/RowPreview.lua"))("test", addon)
 assert(loadfile("ObjectiveTracker.lua"))("test", addon)
 
 local function upvalue(func, name)
@@ -487,6 +489,8 @@ print("PASS: actual scenario, achievement and Traveler's Log combat bindings")
 -- Render time: a shown bar takes its own space below the objective text.
 do
     combat = false
+    assert(upvalue(upvalue(renderers.worldQuests, "RenderSingleWQ"), "QuestRewards") == addon.QuestRewards,
+        "tracker must use the shared QuestRewards module")
     local addObjectives = upvalue(upvalue(renderers.worldQuests, "RenderSingleWQ"), "AddQuestObjectives")
     upvalue(refresh, "questModel").BeginPass()
     addon.db.showAllObjectiveProgress, addon.db.progressBarHeight = true, 6
@@ -549,6 +553,9 @@ local blocked = frame()
 assign(blocked, "item:999", 999)
 assert(blocked.ItemBtn == nil, "secure assignments must not change in combat")
 combat = false
+local rowPreview = upvalue(upvalue(update, "ReleaseItems"), "RowPreview")
+assert(type(rowPreview.Show) == "function" and type(rowPreview.Hide) == "function",
+    "ReleaseItems must hide the row preview")
 local release = upvalue(upvalue(update, "ReleaseItems"), "ReleaseQuestItemButtons")
 release()
 for _, holder in ipairs(holders) do assert(holder.ItemBtn == nil) end
@@ -580,9 +587,11 @@ print("PASS: combat-deferred tracker setup and shutdown with secure pool cleanup
 -- Syntax-check every shipped Lua file without executing configuration code.
 assert(loadfile("tests/modules.lua"))(addon, function(value) combat = value end)
 assert(loadfile("tests/config.lua"))(addon, frame)
+assert(loadfile("tests/preview.lua"))(addon, secret)
+assert(loadfile("tests/rewards.lua"))(addon, function(value) combat = value end, secret)
 for _, path in ipairs({ "Core.lua", "ObjectiveTracker.lua", "utils/Secret.lua", "utils/MapTaintGuard.lua",
     "utils/Deferred.lua", "utils/QuestModel.lua", "utils/RepDebug.lua", "utils/QuestFilter.lua",
-    "utils/FilterBar.lua", "utils/QuestMenu.lua", "LayoutIntegration.lua",
+    "utils/FilterBar.lua", "utils/QuestMenu.lua", "utils/QuestRewards.lua", "utils/RowPreview.lua", "LayoutIntegration.lua",
     "config/Dropdown.lua",
     "config/Theme.lua", "config/Helpers.lua", "config/TrackerPanel.lua", "config/ConfigWindow.lua" }) do
     assert(loadfile(path))

@@ -14,12 +14,16 @@ lua.lua_pcallk.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c
 lua.lua_tolstring.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
 lua.lua_tolstring.restype = ctypes.c_char_p
 lua.lua_close.argtypes = [ctypes.c_void_p]
-state = lua.luaL_newstate()
-lua.luaL_openlibs(state)
-status = lua.luaL_loadfilex(state, b"tests/run.lua", None)
-if status == 0:
-    status = lua.lua_pcallk(state, 0, -1, 0, 0, None)
-if status:
-    print(lua.lua_tolstring(state, -1, None).decode(), file=sys.stderr)
-lua.lua_close(state)
-sys.exit(1 if status else 0)
+failed = False
+# Each file runs in its own Lua state so their global mocks cannot interfere.
+for script in ("tests/run.lua", "tests/panel.lua"):
+    state = lua.luaL_newstate()
+    lua.luaL_openlibs(state)
+    status = lua.luaL_loadfilex(state, script.encode(), None)
+    if status == 0:
+        status = lua.lua_pcallk(state, 0, -1, 0, 0, None)
+    if status:
+        print(lua.lua_tolstring(state, -1, None).decode(), file=sys.stderr)
+        failed = True
+    lua.lua_close(state)
+sys.exit(1 if failed else 0)
