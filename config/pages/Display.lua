@@ -182,4 +182,15 @@ addonTable.ConfigPages.Display = function(panel, ctx)
         _G[self:GetName() .. 'Text']:SetText(string.format("Progress Bar Height: %d", value))
         UpdateTracker()
     end)
+
+    local bonusProgressCheckbox = CreateFrame("CheckButton", "UIThingsTrackerBonusProgressCheckbox", panel,
+        "ChatConfigCheckButtonTemplate")
+    bonusProgressCheckbox:SetPoint("TOPLEFT", 20, -398)
+    bonusProgressCheckbox:SetHitRectInsets(0, -200, 0, 0)
+    SetCheckButtonLabel(bonusProgressCheckbox, "Progress Bars on Bonus Objectives")
+    bonusProgressCheckbox:SetChecked(addonTable.db.showBonusProgressBars)
+    bonusProgressCheckbox:SetScript("OnClick", function(self)
+        addonTable.db.showBonusProgressBars = self:GetChecked()
+        UpdateTracker()
+    end)
 end

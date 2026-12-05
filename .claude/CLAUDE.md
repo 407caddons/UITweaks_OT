@@ -52,6 +52,7 @@ Runs standalone; when the main LunaUITweaks addon is present, registers its conf
 - **Bindings (`Bindings.xml`):**
   - `CLICK LunaQuestItemButton:LeftButton`: use the item of the super-tracked quest (global `SecureActionButtonTemplate`)
   - `LUNAUITWEAKS_TOGGLE_TRACKER`: calls `LunaUITweaks_ToggleTracker()`
+  - `LUNAUITWEAKS_SUPERTRACK_NEAREST` / `LUNAUITWEAKS_SUPERTRACK_NEXT`: call `LunaUITweaks_SuperTrackNearest()` / `LunaUITweaks_SuperTrackNext()` (out of combat only; each has a stub in the Ellesmere stand-down branch of `Core.lua`)
   - Binding names are shared with the main addon for keybind compatibility.
 - **Tests:** `python3 tests/run.py` (this machine has no `lua` binary; `lua tests/run.lua` works where one exists).
   - The suite mocks WoW APIs. Run it after changes and add a test when changing combat/deferred/secure-button behaviour.
@@ -133,6 +134,8 @@ Always check `InCombatLockdown()` before calling any of the following on **Blizz
 - **Secure quest-item buttons:** a separate pool, preallocated out of combat (`ReserveQuestItemButtons`). It only grows out of combat; in combat, assignment is simply skipped until the next full update. They live outside the scroll child; `SyncQuestItemControls` repositions them. Their container is hidden in combat by a `[combat] hide; show` driver so stale buttons can't be clicked.
 - **In combat, only refresh addon-owned text and unprotected progress bars** (`RefreshCombatObjectives`). No row acquisition, re-layout or secure attribute changes. A full update runs after combat.
 - **Progress bars:** `ShowObjectiveProgress` sets the bar height and anchor and reserves row space at render time only. In combat, a bar may appear only on a row with reserved space, or as the thin default overlay.
+- **Idle fade:** `ApplyIdleFade` changes only `trackerBody`'s alpha (never `trackerFrame`, whose alpha belongs to the combat state machine), from a ticker that exists only while `fadeWhenIdle` is on.
+- **Group header menu:** right-click on a zone/campaign header opens an addon-owned `QuestMenu` (`OpenGroupMenu`) with bulk track/untrack. It may only use `C_QuestLog` watch calls, out of combat.
 - **Click handlers:** chat links and favorites (Alt+click) are allowed in combat. Right-click opens `QuestMenu` (or toggles super-track when `rightClickMenu` is off). Opening Blizzard panels, changing watches, sharing or completing quests return early while `InCombatLockdown()` is true.
 - **`COMBAT_LOG_EVENT_UNFILTERED` is restricted.** It is reserved for Blizzard UI; using it in a third-party addon produces a blocking Lua error. Do not use it.
 

@@ -4,6 +4,7 @@ local _, addonTable = ...
 if addonTable.disabledByEllesmere then return end
 
 local SetCheckButtonLabel = addonTable.ConfigWidgets.SetCheckButtonLabel
+local CreateLabeledSlider = addonTable.ConfigWidgets.CreateLabeledSlider
 
 addonTable.ConfigPages = addonTable.ConfigPages or {}
 addonTable.ConfigPages.Behavior = function(panel, ctx)
@@ -115,5 +116,55 @@ addonTable.ConfigPages.Behavior = function(panel, ctx)
     middleShareCheckbox:SetChecked(addonTable.db.middleClickShare)
     middleShareCheckbox:SetScript("OnClick", function(self)
         addonTable.db.middleClickShare = self:GetChecked()
+    end)
+
+    local fadeCheckbox = CreateFrame("CheckButton", "UIThingsTrackerFadeCheckbox", panel,
+        "ChatConfigCheckButtonTemplate")
+    fadeCheckbox:SetPoint("TOPLEFT", 20, -375)
+    fadeCheckbox:SetHitRectInsets(0, -240, 0, 0)
+    SetCheckButtonLabel(fadeCheckbox, "Fade When Idle (locked, out of combat)")
+    fadeCheckbox:SetChecked(addonTable.db.fadeWhenIdle)
+    fadeCheckbox:SetScript("OnClick", function(self)
+        addonTable.db.fadeWhenIdle = self:GetChecked()
+        UpdateTracker()
+    end)
+
+    local fadeSlider = CreateLabeledSlider("UIThingsTrackerFadeOpacitySlider", panel)
+    fadeSlider:SetPoint("TOPLEFT", 20, -425)
+    fadeSlider:SetMinMaxValues(5, 90)
+    fadeSlider:SetValueStep(5)
+    fadeSlider:SetObeyStepOnDrag(true)
+    fadeSlider:SetWidth(180)
+    local fadeValue = addonTable.db.fadeOpacity or 35
+    _G[fadeSlider:GetName() .. 'Text']:SetText(string.format("Idle Opacity: %d%%", fadeValue))
+    _G[fadeSlider:GetName() .. 'Low']:SetText("5%")
+    _G[fadeSlider:GetName() .. 'High']:SetText("90%")
+    fadeSlider:SetValue(fadeValue)
+    fadeSlider:SetScript("OnValueChanged", function(self, value)
+        value = math.floor(value + 0.5)
+        if value == addonTable.db.fadeOpacity then return end
+        addonTable.db.fadeOpacity = value
+        _G[self:GetName() .. 'Text']:SetText(string.format("Idle Opacity: %d%%", value))
+    end)
+
+    local fadeCombatCheckbox = CreateFrame("CheckButton", "UIThingsTrackerFadeCombatCheckbox", panel,
+        "ChatConfigCheckButtonTemplate")
+    fadeCombatCheckbox:SetPoint("TOPLEFT", 20, -475)
+    fadeCombatCheckbox:SetHitRectInsets(0, -240, 0, 0)
+    SetCheckButtonLabel(fadeCombatCheckbox, "Full Opacity in Combat (off: stay faded)")
+    fadeCombatCheckbox:SetChecked(addonTable.db.fadeFullInCombat)
+    fadeCombatCheckbox:SetScript("OnClick", function(self)
+        addonTable.db.fadeFullInCombat = self:GetChecked()
+    end)
+
+    -- The only quest-menu entry that opens Blizzard's map panel.
+    local menuMapCheckbox = CreateFrame("CheckButton", "UIThingsTrackerMenuMapCheckbox", panel,
+        "ChatConfigCheckButtonTemplate")
+    menuMapCheckbox:SetPoint("TOPLEFT", 20, -507)
+    menuMapCheckbox:SetHitRectInsets(0, -200, 0, 0)
+    SetCheckButtonLabel(menuMapCheckbox, "Quest Menu: Show on Map Entry")
+    menuMapCheckbox:SetChecked(addonTable.db.menuShowOnMap)
+    menuMapCheckbox:SetScript("OnClick", function(self)
+        addonTable.db.menuShowOnMap = self:GetChecked()
     end)
 end

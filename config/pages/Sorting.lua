@@ -153,19 +153,27 @@ addonTable.ConfigPages.Sorting = function(panel, ctx)
         UpdateTracker()
     end)
 
-    local questDistCheckbox = CreateFrame("CheckButton", "UIThingsTrackerQuestDistCheckbox", panel,
-        "ChatConfigCheckButtonTemplate")
-    questDistCheckbox:SetPoint("TOPLEFT", 20, -396)
-    questDistCheckbox:SetHitRectInsets(0, -130, 0, 0)
-    SetCheckButtonLabel(questDistCheckbox, "Sort Quests by Distance")
-    questDistCheckbox:SetChecked(addonTable.db.sortQuestsByDistance)
-    questDistCheckbox:SetScript("OnClick", function(self)
-        addonTable.db.sortQuestsByDistance = self:GetChecked()
+    local questSortLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    questSortLabel:SetPoint("TOPLEFT", 20, -396)
+    questSortLabel:SetText("Sort Quests:")
+
+    local questSortOptions = {
+        { text = "Watch Order (none)", value = "none" },
+        { text = "By Distance",        value = "distance" },
+        { text = "By Level",           value = "level" },
+        { text = "By Name",            value = "name" },
+        { text = "Quest Log Order",    value = "log" },
+    }
+
+    local questSortDropdown = addonTable.ConfigDropdown.Create(panel, "UIThingsTrackerQuestSortDropdown",
+        questSortOptions, addonTable.db.questSortBy or "none", function(value)
+        addonTable.db.questSortBy = value
         UpdateTracker()
     end)
+    questSortDropdown:SetPoint("TOPLEFT", questSortLabel, "BOTTOMLEFT", 0, -6)
 
     local distIntervalSlider = CreateLabeledSlider("UIThingsTrackerDistIntervalSlider", panel)
-    distIntervalSlider:SetPoint("TOPLEFT", 20, -450)
+    distIntervalSlider:SetPoint("TOPLEFT", 20, -490)
     distIntervalSlider:SetMinMaxValues(0, 30)
     distIntervalSlider:SetValueStep(1)
     distIntervalSlider:SetObeyStepOnDrag(true)
@@ -186,7 +194,7 @@ addonTable.ConfigPages.Sorting = function(panel, ctx)
 
     local wqActiveCheckbox = CreateFrame("CheckButton", "UIThingsTrackerWQActiveCheckbox", panel,
         "ChatConfigCheckButtonTemplate")
-    wqActiveCheckbox:SetPoint("TOPLEFT", 20, -490)
+    wqActiveCheckbox:SetPoint("TOPLEFT", 20, -530)
     wqActiveCheckbox:SetHitRectInsets(0, -130, 0, 0)
     SetCheckButtonLabel(wqActiveCheckbox, "Only In-Progress World Quests")
     wqActiveCheckbox:SetChecked(addonTable.db.onlyActiveWorldQuests)
@@ -196,7 +204,7 @@ addonTable.ConfigPages.Sorting = function(panel, ctx)
     end)
 
     local wqSortLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    wqSortLabel:SetPoint("TOPLEFT", 20, -535)
+    wqSortLabel:SetPoint("TOPLEFT", 20, -575)
     wqSortLabel:SetText("Sort World Quests:")
 
     local wqSortOptions = {
@@ -210,4 +218,28 @@ addonTable.ConfigPages.Sorting = function(panel, ctx)
         UpdateTracker()
     end)
     wqSortDropdown:SetPoint("TOPLEFT", wqSortLabel, "BOTTOMLEFT", 0, -6)
+
+    local hideLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    hideLabel:SetPoint("TOPLEFT", 20, -630)
+    hideLabel:SetText("Hide Quest Types:")
+
+    local hideToggles = {
+        { name = "UIThingsTrackerHideRepeatableCheckbox", key = "hideRepeatableQuests",
+          label = "Daily / Weekly / Repeatable", y = -656 },
+        { name = "UIThingsTrackerHideTrivialCheckbox", key = "hideTrivialQuests",
+          label = "Trivial (Low Level)", y = -688 },
+        { name = "UIThingsTrackerHideAccountCheckbox", key = "hideAccountQuests",
+          label = "Account / Warband", y = -720 },
+    }
+    for _, toggle in ipairs(hideToggles) do
+        local checkbox = CreateFrame("CheckButton", toggle.name, panel, "ChatConfigCheckButtonTemplate")
+        checkbox:SetPoint("TOPLEFT", 20, toggle.y)
+        checkbox:SetHitRectInsets(0, -200, 0, 0)
+        SetCheckButtonLabel(checkbox, toggle.label)
+        checkbox:SetChecked(addonTable.db[toggle.key])
+        checkbox:SetScript("OnClick", function(self)
+            addonTable.db[toggle.key] = self:GetChecked()
+            UpdateTracker()
+        end)
+    end
 end

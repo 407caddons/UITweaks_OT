@@ -214,4 +214,18 @@ assert(#handlers > 100, "expected the panel's controls to register their handler
 for _, page in ipairs({ "General", "Sorting", "Display", "Behavior", "Sounds", "Layout", "Fonts", "Colors" }) do
     assert(addon.ConfigPages[page], "missing page " .. page)
 end
+-- The panel remembers its scroll position (plain number in the account DB).
+do
+    local scrollHandler, showHandler
+    for _, h in ipairs(handlers) do
+        if h.event == "OnVerticalScroll" then scrollHandler = h.fn end
+        if h.event == "OnShow" then showHandler = h.fn end
+    end
+    assert(scrollHandler, "settings scroll position is tracked")
+    scrollHandler(nil, 123)
+    assert(store.configScroll == 123, "scroll offset is saved")
+    scrollHandler(nil, "bad")
+    assert(store.configScroll == 123, "non-numeric offsets are ignored")
+    assert(showHandler, "scroll position is restored when the panel is shown")
+end
 print("PASS: settings panel builds all pages in order and every control handler runs (" .. #handlers .. " scripts)")

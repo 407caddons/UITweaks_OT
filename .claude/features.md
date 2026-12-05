@@ -1,7 +1,7 @@
 # Feature Suggestions — LunaUITweaks_ObjectiveTracker
-_Date: 2026-11-27_ (first version; no earlier baseline)
+_Date: 2026-12-05_ (updated from 2026-11-27)
 
-**Status:** items marked **✅ Done** were implemented on 2026-11-27 (uncommitted at the time of writing).
+**Status:** items marked **✅ Done** shipped in v1.6.0 (tooltip preview, quest menu, per-character state, progress bars, reward icons, filter chips). v1.6.1 and v1.6.2 had no new features (a file split and a Retail Interface bump).
 
 Ease scale:
 - **Easy**: 1-2h, mostly config/UI
@@ -9,11 +9,14 @@ Ease scale:
 - **Hard**: multiple sessions, new architecture or fragile APIs
 
 Already shipped, so not suggested again:
-- search box and zone chips
+- search box and the All / Here / Completed / Low level chips
 - campaign/zone grouping
-- favorites (Alt+click, uncommitted)
+- favorites (Alt+click, per character)
+- right-click quest menu
 - rep, XP, distance and level suffixes
-- WQ reward icons and timers
+- reward icons for quests and WQs, WQ timers
+- hover preview tooltip
+- progress bars on all objectives with a height setting
 - auto-track and super-track restore
 - Traveler's Log, scenarios, achievements
 - completion sounds and muting Blizzard's
@@ -30,159 +33,97 @@ All ideas follow `CLAUDE.md`:
 
 ## High Value
 
-### 1. Addon-owned quest tooltip preview — ✅ Done
-Bring back the greyed-out "Tooltip Preview" option, using an addon-owned tooltip (`CreateFrame("GameTooltip", "LunaOTTooltip", UIParent, "GameTooltipTemplate")`) instead of `GameTooltip`. The disabled preview code (objectives, party members on quest, campaign chapters, quest-line steps) can mostly be reused.
-- **Ease:** Medium
+### 1. Map-contact toggles ("Left-click opens quest details", "Show on map") — ✅ Done
+Settings to turn off the two actions that call into the world map's quest panel (`QuestMapFrame_OpenToQuestDetails`, `C_Map.OpenWorldMap`).
+- **Ease:** Easy
+- **Why:** these are the only real contact points this addon has with the map. Map-pin addons (OpenMap, RXPGuides, HereBeDragons-based pins) cause `SetPassThroughButtons` blocked-action errors that sometimes name this addon. A player can switch the toggles off to rule the addon out in one step.
 - **Notes:**
-  - Use plain `SetText`/`AddLine` only, never `SetHyperlink`. Check that the template doesn't pull from the shared UI-widget pool, which is why the shared-tooltip previews were disabled.
-  - Deleting the dead block in `AddLine` (see codereview.md) is the natural first step.
-- **Done:** `ShowRowPreview` draws into `LunaObjectiveTrackerPreviewTooltip`, an addon-owned tooltip created on first hover. "Tooltip Preview on Hover" is enabled again in Display settings. The preview hides whenever rows are rebuilt.
+  - When the left-click is off, make left-click super-track (or do nothing) rather than opening Blizzard panels.
+  - Add to the Behavior page, in both TOCs' defaults (`Core.lua` `DEFAULTS`). Keep the default **on** so nothing changes.
+  - Pair with a short FAQ entry on the CurseForge page about reading `Logs/taint.log` and using `/lotnative on`.
+- **Done:** the left-click toggle already existed ("Click: Open Quest Log"). Added "Quest Menu: Show on Map Entry" (Behavior settings, on by default). With both off, the addon never calls into Blizzard's map or quest panel.
 
-### 2. Right-click context menu — ✅ Done
-Today, right-click only super-tracks. Instead, offer a small menu:
-- Super-track
-- Favorite / Unfavorite
-- Untrack
-- Share
-- Show on map
-- Abandon (with confirmation)
-- **Ease:** Medium
-- **Notes:**
-  - Build it on the addon's own `config/Dropdown.lua` popup rather than Blizzard's `MenuUtil`/`UIDropDownMenu`, keeping to the addon-owned-widgets approach.
-  - Keep plain right-click = super-track as an option.
-  - All actions return early in combat. They're C-side calls (`C_QuestLog.SetAbandonQuest` + `AbandonQuest`, `QuestLogPushQuest`).
-- **Done:** `utils/QuestMenu.lua` is an addon-owned popup that opens at the cursor.
-  - Entries: Super-track / Stop super-tracking, Add to / Remove from favorites, Track / Untrack, Share with party, Show on map, Abandon quest.
-  - Abandon needs a second click inside the menu.
-  - The menu closes on outside clicks, Escape and entering combat.
-  - Right-click opens the menu by default. Turning off "Right-Click: Quest Menu" brings back the old super-track toggle.
-  - The other click shortcuts are unchanged.
-
-### 3. "Ready to Turn In" group
-Show complete quests in a group pinned at the top of the Quests section (or as a reorderable section). The "done" zone mode already filters for them, but a permanent group keeps them visible without filtering.
+### 2. "Ready to Turn In" group
+Show complete quests in a group pinned at the top of the Quests section. The "Completed" chip already filters for them, but a permanent group keeps them visible without filtering.
 - **Ease:** Easy-Medium
-- **Notes:**
-  - Uses `C_QuestLog.IsComplete`, which every renderer already calls.
-  - Fits the `displayedIDs` "first section owns it" model, just like Favorites.
+- **Notes:** `C_QuestLog.IsComplete` is already called by every renderer. It fits the `displayedIDs` "first section owns it" model, like Favorites.
 
-### 4. Per-character favorites and collapsed state — ✅ Done
-`LunaObjectiveTrackerDB` is account-wide, so favorites, collapsed zone groups and the zone filter carry across alts.
-- **Ease:** Easy
-- **Notes:**
-  - Add `## SavedVariablesPerCharacter: LunaObjectiveTrackerCharDB` to **both** TOCs, and move `favoriteQuests`, `collapsed` and `zoneFilter` there, with a one-time migration.
-  - Pair it with pruning favorites on `QUEST_TURNED_IN` (codereview.md).
-- **Done:** `LunaObjectiveTrackerCharDB` holds `favoriteQuests`, `collapsed` and `zoneFilter`.
-  - The first character to log in after the update takes over the old account-wide values, which are then removed from the account file.
-  - Turned-in quests are removed from favorites.
-  - Reset to Defaults clears collapsed groups and the filter, but keeps favorites.
-
-### 5. Progress bars for every objective — ✅ Done
-Optionally show the thin progress bar on all countable objectives, not just the super-tracked quest's.
-- **Ease:** Easy
-- **Notes:**
-  - The bar already exists on every pooled row, and `RefreshCombatObjectives` already updates it from `numFulfilled`/`numRequired`.
-  - This mostly means relaxing the `isSuperTrackedObjective` gate behind a setting.
-- **Done:** a "Progress Bars on All Objectives" setting.
-  - Bars now skip single-step (x/1) objectives.
-  - A shown bar reserves its own space under the objective text.
-
-### 6. Bonus objective / task progress bars
+### 3. Bonus objective / task progress bars — ✅ Done
 Show the percentage bar for bonus objectives and "fill the bar" WQs (`C_TaskQuest.GetQuestProgressBarInfo`).
 - **Ease:** Easy-Medium
-- **Notes:**
-  - The value can be secret in combat. Keep the last readable value (the `QuestModel` pattern) and pass it straight to `SetValue`.
-  - Forever: feature-detect.
+- **Notes:** the value can be secret in combat. Keep the last readable value (the `QuestModel` pattern) and pass it straight to `SetValue`. Feature-detect on Forever.
+- **Done:** "Progress Bars on Bonus Objectives" (Display settings, on by default). Any objective of type `progressbar` (bonus objectives, fill-the-bar world quests) shows a bar from `C_TaskQuest.GetQuestProgressBarInfo`, falling back to the "NN%" in the objective text if the value is unreadable. It works without "Progress Bars on All Objectives" and keeps updating in combat.
+
+### 4. Quest type filters and more sort modes — ✅ Done
+- Toggles to hide dailies/weeklies, account/warband quests or trivial quests. Implement in `QuestPassesFilter` so search, chips and counts stay consistent.
+- Sort by level, name or quest-log order, as a `questSortBy` dropdown (migrate the old `sortQuestsByDistance` key).
+- **Ease:** Easy each
+- **Notes:** with the settings panel now split into pages, each is a small edit to `config/pages/Sorting.lua` (and `Display.lua`).
+- **Done:** (Sorting & Filtering settings)
+  - "Sort Quests" dropdown replaces the distance checkbox: Watch Order, By Distance, By Level, By Name, Quest Log Order. An old "Sort Quests by Distance" setting migrates to By Distance. Each quest's sort key is read once per sort, not per comparison.
+  - "Hide Quest Types": Daily / Weekly / Repeatable, Trivial (Low Level), Account / Warband. They apply to search, chips and chip counts. The account toggle does nothing on clients without `C_QuestLog.IsAccountQuest`.
 
 ## Quality of Life
 
-### 7. Keybind: cycle super-track to the next or nearest quest
+### 5. Keybind: super-track the nearest or next quest — ✅ Done
 Two bindings: "Super-track nearest quest" and "Super-track next tracked quest".
 - **Ease:** Easy
-- **Notes:**
-  - `C_SuperTrack.SetSuperTrackedQuestID` is C-side, so it's safe.
-  - Add both to `Bindings.xml` and the binding names in `Core.lua`. Reuse the `sortByDistanceSq` logic (after the decorate-sort fix).
+- **Notes:** `C_SuperTrack.SetSuperTrackedQuestID` is C-side, so it's safe. Add both to `Bindings.xml` and the binding names in `Core.lua`. Do it after the sort-key decorate fix (codereview.md) so the nearest-quest lookup is cheap.
+- **Done:** two bindings under "Luna's Objective Tracker": "Super-Track Nearest Quest" and "Super-Track Next Tracked Quest" (watch order, wraps). Out of combat only. Quests without a known distance are skipped.
 
-### 8. "Track all in this zone" and "Untrack completed" buttons
-Small buttons on zone group headers or the zone chip strip.
+### 6. "Track all in this zone" and "Untrack completed" — ✅ Done
+Small buttons on zone group headers.
 - **Ease:** Easy
-- **Notes:**
-  - `C_QuestLog.AddQuestWatch` / `RemoveQuestWatch`, out of combat only.
-  - This is useful together with "show untracked quests".
+- **Notes:** `C_QuestLog.AddQuestWatch` / `RemoveQuestWatch`, out of combat only. Works well with "show untracked quests".
+- **Done:** right-click a zone or campaign group header for a menu: Track all, Untrack completed, Untrack all (second click to confirm), each with a count. It uses the addon-owned quest menu, so no new buttons or frames were needed, and it only calls the C-side watch APIs, out of combat.
 
-### 9. Mouse-over fade
+### 7. Mouse-over fade — ✅ Done
 Fade the tracker to a configurable opacity when not moused over and out of combat.
 - **Ease:** Easy
-- **Notes:**
-  - Apply the alpha to `trackerBody` (a plain addon frame), not `trackerFrame`, whose alpha is used by the combat state machine.
-  - Use `OnUpdate`-free hover detection through `trackerBody`'s `OnEnter`/`OnLeave`, plus a short timer.
+- **Notes:** apply alpha to `trackerBody` (a plain addon frame), not `trackerFrame`, whose alpha is used by the combat state machine. Use `OnEnter`/`OnLeave` on `trackerBody` plus a short timer, not `OnUpdate`.
+- **Done:** Behavior settings: "Fade When Idle (locked, out of combat)" and an "Idle Opacity" slider (5-90%, default 35%). The tracker eases to that opacity 0.6s after the mouse leaves, and returns when hovered. It never fades while unlocked, and by default not in combat ("Full Opacity in Combat" can be turned off to stay faded). Only `trackerBody`'s alpha changes. A small ticker runs only while the option is on, and polls `IsMouseOver` because child rows steal `OnLeave` from the parent. The quest-item buttons beside the tracker don't fade.
 
-### 10. Quest type filters
-Toggles to hide dailies/weeklies, account/warband quests, or trivial (grey) quests from the list.
+### 8. Quest menu additions — ✅ Done
+Add "Copy quest name" / "Open on Wowhead-style link in chat" (link goes to the chat box via `ChatEdit_InsertLink`, out of combat) and "Untrack all in this group" to the right-click menu.
 - **Ease:** Easy
-- **Notes:**
-  - Data is already read for the `[D]`/`[W]` prefix and the level colour.
-  - Implement it in `QuestPassesFilter` so search, chips and counts stay consistent.
+- **Notes:** `utils/QuestMenu.lua` is data-driven (entries table), so each is a few lines. Never use `SetHyperlink`.
+- **Done:** "Link in chat" in the quest menu (same chat-box path as Shift+click). "Untrack all in this group" is in the group header menu above. "Copy quest name" was left out because there is no safe clipboard API.
 
-### 11. More quest sort modes
-Add sort by level, name, or quest-log order, alongside the existing sort by distance.
+### 9. Remember the settings scroll position — ✅ Done
+Remember collapsed config pages and scroll position between `/lot` openings.
 - **Ease:** Easy
-- **Notes:** Replace the `sortQuestsByDistance` boolean with a `questSortBy` dropdown (migrate the old key). The world-quest sort already uses this shape.
-
-### 12. Reward icons for regular quests — ✅ Done
-Extend the WQ reward icons (item, currency, gold) to normal quests, optionally with the item-level/quality colour.
-- **Ease:** Easy
-- **Notes:**
-  - `GetWQRewardIcon` already works by questID.
-  - Cache results per quest, since rewards don't change (like `repCache`).
-- **Done:** "Show Quest Reward Icons" (Display settings).
-  - Shows the first reward item's own icon, then a choice item, then currency, then gold.
-  - Uses the same select-briefly, out-of-combat, cached approach as reputation (`WithSelectedQuest`), so it works on Forever.
+- **Notes:** the panel now builds each page from `PAGES`, so a saved last-open page key in the char DB is trivial.
+- **Done:** the settings panel is one long scrolling page, so it remembers the scroll offset (`configScroll`) and returns to it when reopened.
 
 ## Bigger Additions
 
-### 13. Mythic+ run panel
-When "hide in M+" is off, show the key level, affixes, time against the +2/+3 thresholds, death count / time penalty, and enemy forces percentage under the scenario timer.
+### 10. Mythic+ run panel
+Key level, affixes, time against the +2/+3 thresholds, death count / time penalty and enemy forces under the scenario timer, when "hide in M+" is off.
 - **Ease:** Medium-Hard
-- **Notes:**
-  - `C_ChallengeMode.GetActiveKeystoneInfo`, `GetDeathCount`, `GetMapUIInfo`, plus the scenario criteria already rendered for forces.
-  - The death count may be secret in combat, so keep the last readable value.
-  - Retail only: guard with feature-detection, because Forever has no M+.
+- **Notes:** `C_ChallengeMode.GetActiveKeystoneInfo`, `GetDeathCount`, `GetMapUIInfo`, plus the scenario criteria already rendered. The death count may be secret in combat, so keep the last readable value. Retail only.
 
-### 14. Delve info
+### 11. Delve info
 Show the delve tier, remaining lives and story variant in the scenario header.
 - **Ease:** Medium-Hard
-- **Notes:**
-  - The data comes from scenario UI widgets (as the timer's "Method 3" does), which vary by patch.
-  - Retail only; widget values need `Secret` checks.
+- **Notes:** data comes from scenario UI widgets (as the timer's "Method 3" does), which vary by patch. Retail only; widget values need `Secret` checks.
 
-### 15. More tracked content types
-Show tracked recipes (`C_TradeSkillUI.GetRecipesTracked`) and tracked collectibles (`C_ContentTracking` appearance/mount types) as reorderable sections.
+### 12. More tracked content types
+Tracked recipes (`C_TradeSkillUI.GetRecipesTracked`) and tracked collectibles (`C_ContentTracking` appearance/mount types) as reorderable sections.
 - **Ease:** Medium
-- **Notes:**
-  - The achievements renderer is the template.
-  - Needs new `CONTENT_EVENTS` entries (`TRACKED_RECIPE_UPDATE`, `CONTENT_TRACKING_UPDATE` is already registered).
-  - Retail-first; feature-detect each API for Forever.
+- **Notes:** the achievements renderer is the template. It's easier if the section renderers are first moved into their own files (codereview.md, readability). Retail-first; feature-detect each API.
 
-### 16. Profiles plus import/export
-Named profiles (per character or shared), with a copyable settings string.
+### 13. Profiles plus import/export
+Named profiles with a copyable settings string.
 - **Ease:** Medium
-- **Notes:**
-  - Settings are a flat table, so a simple serializer (no external libs) is enough.
-  - Do this after #4 so per-character data and profile data are clearly separate.
-  - "Reset to Defaults" becomes "reset profile".
+- **Notes:** settings are a flat table, so a simple serializer is enough. The per-character DB (shipped) already separates character state from settings. "Reset to Defaults" becomes "reset profile".
 
 ---
 
-## Added on request (2026-11-27)
+## Shipped in v1.6.0 (kept for reference)
 
-### 17. Progress bar height setting — ✅ Done
-A "Progress Bar Height" slider (2-12px, default 3) in Display settings.
-- **Ease:** Easy
-- **Notes:** In combat, bars can't change layout. A bar that first appears in combat on a row with no reserved space only shows if it's the thin default height. Otherwise it appears after combat.
-
-### 18. Simplified filter chips — ✅ Done
-The chip row is now **All / Here / Completed / Low level**. The per-zone chips are gone.
-- **Ease:** Easy
-- **Notes:**
-  - "Low level" uses the same rule as the grey level colour: the quest is further below the player than the client's green range. It falls back to `C_QuestLog.IsQuestTrivial` when the level can't be read.
-  - A zone name saved by an older version falls back to All.
+- ✅ Addon-owned quest tooltip preview (now `utils/RowPreview.lua`)
+- ✅ Right-click context menu (`utils/QuestMenu.lua`)
+- ✅ Per-character favorites, collapsed state and zone filter (`LunaObjectiveTrackerCharDB`)
+- ✅ Progress bars for every objective, with a height setting
+- ✅ Reward icons for regular quests (`utils/QuestRewards.lua`)
+- ✅ Simplified filter chips: All / Here / Completed / Low level

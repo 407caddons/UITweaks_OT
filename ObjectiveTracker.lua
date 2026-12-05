@@ -175,7 +175,7 @@ end
 
 -- Quest actions shared by the click shortcuts and the right-click menu. All
 -- of them are out-of-combat only (callers check InCombatLockdown).
-local ShareQuest, OpenQuestDetails, OpenQuestMenu
+local ShareQuest, OpenQuestDetails, OpenQuestMenu, OpenGroupMenu, LinkQuestInChat, IsAutoCompleteQuest
 do
     local function RefreshSoon() SafeAfter(0.1, addonTable.ObjectiveTracker.UpdateContent) end
 
@@ -184,6 +184,26 @@ do
             C_QuestLog.SetSelectedQuest(questID)
             QuestLogPushQuest()
         end
+    end
+
+    -- Same chat-box path as Shift+click. A link is plain text, so combat is fine.
+    LinkQuestInChat = function(questID)
+        local questLink = GetQuestLink(questID)
+        if not questLink then return end
+        if ChatFrame1EditBox and ChatFrame1EditBox:IsShown() then
+            ChatFrame1EditBox:Insert(questLink)
+        else
+            ChatFrame_OpenChat(questLink)
+        end
+    end
+
+    -- True for a quest that is turned in from the tracker ("Click to complete").
+    IsAutoCompleteQuest = function(questID)
+        local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
+        if not logIndex then return false end
+        local info = C_QuestLog.GetInfo(logIndex)
+        if info and info.isAutoComplete then return true end
+        return GetQuestLogIsAutoComplete ~= nil and GetQuestLogIsAutoComplete(logIndex) == 1
     end
 
     OpenQuestDetails = function(questID)
@@ -246,7 +266,7 @@ do
         RefreshSoon()
     end
 
-    local function SetWatched(questID, watch)
+    local function SetWatched(questID, watch, skipRefresh)
         local isWorldQuest = C_QuestLog.IsWorldQuest(questID)
         local manual = Enum and Enum.QuestWatchType and Enum.QuestWatchType.Manual
         if watch then
@@ -260,7 +280,7 @@ do
         else
             C_QuestLog.RemoveQuestWatch(questID)
         end
-        RefreshSoon()
+        if not skipRefresh then RefreshSoon() end
     end
 
     OpenQuestMenu = function(questID)
@@ -280,24 +300,54 @@ do
             { text = isWatched and "Untrack" or "Track", func = function() SetWatched(questID, not isWatched) end },
             { text = "Share with party", disabled = not (IsInGroup() and C_QuestLog.IsPushableQuest(questID)),
                 func = function() ShareQuest(questID) end },
-            { text = "Show on map", func = function() OpenQuestDetails(questID) end },
+            { text = "Link in chat", func = function() LinkQuestInChat(questID) end },
         }
+        -- "Show on map" is the one entry that opens Blizzard's map panel.
+        if addonTable.db.menuShowOnMap then
+            entries[#entries + 1] = { text = "Show on map", func = function() OpenQuestDetails(questID) end }
+        end
         if CanAbandon(questID) then
             entries[#entries + 1] = { text = "Abandon quest", confirm = "Click again to abandon",
                 color = { 1, .45, .45 }, func = function() AbandonQuestByID(questID) end }
         end
         addonTable.QuestMenu.Open(type(title) == "string" and title or "Quest", entries)
     end
+
+    -- Menu for a zone or campaign group header: bulk watch changes. Only
+    -- C_QuestLog watch calls (C-side state), never Blizzard frames.
+    OpenGroupMenu = function(label, questIDs)
+        if InCombatLockdown() or not addonTable.QuestMenu or type(questIDs) ~= "table" then return end
+        local untracked, tracked, completed = {}, {}, {}
+        for _, questID in ipairs(questIDs) do
+            if C_QuestLog.GetQuestWatchType(questID) == nil then
+                untracked[#untracked + 1] = questID
+            else
+                tracked[#tracked + 1] = questID
+                if C_QuestLog.IsComplete(questID) then completed[#completed + 1] = questID end
+            end
+        end
+        local function Apply(list, watch)
+            return function()
+                if InCombatLockdown() then return end
+                for _, questID in ipairs(list) do SetWatched(questID, watch, true) end
+                RefreshSoon()
+            end
+        end
+        local entries = {
+            { text = string.format("Track all (%d)", #untracked), disabled = #untracked == 0,
+                func = Apply(untracked, true) },
+            { text = string.format("Untrack completed (%d)", #completed), disabled = #completed == 0,
+                func = Apply(completed, false) },
+            { text = string.format("Untrack all (%d)", #tracked), disabled = #tracked == 0,
+                confirm = "Click again to untrack all", color = { 1, .45, .45 }, func = Apply(tracked, false) },
+        }
+        addonTable.QuestMenu.Open(type(label) == "string" and label or "Group", entries)
+    end
 end
 
 local function OnQuestClick(self, button)
     if button == "LeftButton" and IsShiftKeyDown() and self.questID and type(self.questID) == "number" and addonTable.db.shiftClickLink then
-        local questLink = GetQuestLink(self.questID)
-        if questLink and ChatFrame1EditBox:IsShown() then
-            ChatFrame1EditBox:Insert(questLink)
-        elseif questLink then
-            ChatFrame_OpenChat(questLink)
-        end
+        LinkQuestInChat(self.questID)
         return
     end
 
@@ -339,20 +389,9 @@ local function OnQuestClick(self, button)
 
     if button == "LeftButton" and not InCombatLockdown() and self.questID and type(self.questID) == "number" then
         local questID = self.questID
-        if C_QuestLog.IsComplete(questID) then
-            local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
-            local isAutoComplete = false
-            if logIndex then
-                local info = C_QuestLog.GetInfo(logIndex)
-                if info then isAutoComplete = info.isAutoComplete or false end
-                if not isAutoComplete and GetQuestLogIsAutoComplete then
-                    isAutoComplete = GetQuestLogIsAutoComplete(logIndex) == 1
-                end
-            end
-            if isAutoComplete then
-                ShowQuestComplete(questID)
-                return
-            end
+        if C_QuestLog.IsComplete(questID) and IsAutoCompleteQuest(questID) then
+            ShowQuestComplete(questID)
+            return
         end
     end
 
@@ -544,6 +583,8 @@ local function ReleaseItems()
         btn.lastLiveText = nil
         btn.itemLink = nil
         btn.progressReserved = nil
+        btn.isBonusBar = nil
+        btn.groupLabel, btn.groupQuests = nil, nil
         btn.rowHeight = nil
         btn:Hide()
         btn:SetScript("OnClick", nil)
@@ -590,6 +631,23 @@ local function GetObjectiveRowProgress(objective, text)
         return objective.numFulfilled / objective.numRequired * 100, true
     end
     return GetObjectiveProgress(text)
+end
+
+-- Bonus-objective and world-quest "fill the bar" objectives report a percentage
+-- of their own. Returns it (0-100), or nil when this objective isn't one, the
+-- setting is off, or the value can't be read (it can be secret in combat).
+local function GetBonusObjectiveProgress(questID, objective)
+    if not addonTable.db.showBonusProgressBars then return nil end
+    if type(objective) ~= "table" or objective.type ~= "progressbar" then return nil end
+    if C_TaskQuest.GetQuestProgressBarInfo then
+        local percent = C_TaskQuest.GetQuestProgressBarInfo(questID)
+        if type(percent) == "number" and Secret.CanAccessValue(percent) then
+            return math.max(0, math.min(100, percent))
+        end
+    end
+    local progress, hasProgress = GetObjectiveRowProgress(objective, objective.text)
+    if hasProgress then return progress end
+    return nil
 end
 
 local DEFAULT_PROGRESS_HEIGHT = 3
@@ -713,6 +771,7 @@ local function BuildTimerBtn(displaySecs, color, failed)
     btn.achieID = nil
     btn.perksActivityID = nil
     btn.isSuperTrackedObjective = false
+    btn.isBonusBar = nil
     btn:SetScript("OnClick", nil)
     btn:SetScript("OnEnter", nil)
     btn:SetScript("OnLeave", nil)
@@ -896,6 +955,13 @@ local function sortByTimeLeft(a, b)
     return timeA < timeB
 end
 
+-- Right-click on a zone/campaign group header opens the group menu.
+local function OnGroupHeaderClick(self, button)
+    if button == "RightButton" and not InCombatLockdown() and self.groupQuests then
+        OpenGroupMenu(self.groupLabel, self.groupQuests)
+    end
+end
+
 -- Quests the tracker lists this pass: watched quests first, then (optionally)
 -- every other quest in the log. Indices into this list replace watch indices.
 local function BuildTrackerQuestList()
@@ -923,12 +989,44 @@ local function BuildTrackerQuestList()
     end
 end
 
-local function sortWatchIndexByDistance(a, b)
-    local qA = trackerQuests[a]
-    local qB = trackerQuests[b]
-    local distA = qA and C_QuestLog.GetDistanceSqToQuest(qA) or 99999999
-    local distB = qB and C_QuestLog.GetDistanceSqToQuest(qB) or 99999999
-    return distA < distB
+-- Quest sort order (Sorting & Filtering): "none" keeps the watch order. Each
+-- quest's key is read once per sort (not per comparison), then the list is
+-- sorted on the keys. Lists hold quest IDs, or indices into trackerQuests.
+local QUEST_SORT_MODES = { none = true, distance = true, level = true, name = true, log = true }
+local SortQuestList
+do
+    local sortKeys = {}
+
+    local function GetQuestSortMode()
+        local mode = addonTable.db.questSortBy
+        return QUEST_SORT_MODES[mode] and mode or "none"
+    end
+
+    local function SortKey(mode, questID)
+        if not questID then return mode == "name" and "" or 99999999 end
+        if mode == "distance" then return C_QuestLog.GetDistanceSqToQuest(questID) or 99999999 end
+        if mode == "level" then return GetQuestLevel(questID) or 0 end
+        if mode == "log" then return C_QuestLog.GetLogIndexForQuestID(questID) or 99999999 end
+        local title = C_QuestLog.GetTitleForQuestID(questID)
+        return type(title) == "string" and title:lower() or ""
+    end
+
+    local function CompareKeys(a, b)
+        local keyA, keyB = sortKeys[a], sortKeys[b]
+        if keyA ~= keyB then return keyA < keyB end
+        return a < b
+    end
+
+    SortQuestList = function(list, holdsIndices)
+        local mode = GetQuestSortMode()
+        if mode == "none" or #list < 2 then return end
+        wipe(sortKeys)
+        for _, entry in ipairs(list) do
+            sortKeys[entry] = SortKey(mode, holdsIndices and trackerQuests[entry] or entry)
+        end
+        table.sort(list, CompareKeys)
+        wipe(sortKeys)
+    end
 end
 
 -- Returns the nearest tracked, unfinished campaign quest ID, or nil.
@@ -1349,8 +1447,15 @@ do
     local function ShowObjectiveProgress(row, objective)
         local bar, height = row.ProgressBar, GetProgressBarHeight()
         bar:SetHeight(height)
-        local eligible = addonTable.db.showAllObjectiveProgress or row.isSuperTrackedObjective
-        local progress, hasProgress = GetObjectiveRowProgress(objective, objective.text)
+        local bonus = GetBonusObjectiveProgress(row.questID, objective)
+        row.isBonusBar = bonus ~= nil
+        local eligible = addonTable.db.showAllObjectiveProgress or row.isSuperTrackedObjective or row.isBonusBar
+        local progress, hasProgress
+        if bonus then
+            progress, hasProgress = bonus, true
+        else
+            progress, hasProgress = GetObjectiveRowProgress(objective, objective.text)
+        end
         if eligible and hasProgress and not objective.finished and progress < 100 then
             AnchorProgressBar(bar, row, 1)
             bar:SetValue(math.max(0, progress))
@@ -1409,6 +1514,19 @@ local function AddQuestMetadata(questID, isWorldQuest)
     end
 end
 
+-- The "Click to complete quest" row of an auto-complete quest. The row is an
+-- objective row (mouse off by default), so it re-enables the mouse and has its
+-- own click handler. Shared by every quest renderer so none can drift.
+local function AddAutoCompleteLine(questID)
+    if not C_QuestLog.IsComplete(questID) or not IsAutoCompleteQuest(questID) then return end
+    local completeBtn = AddLine("|cFFFFD100Click to complete quest|r", false, questID, nil, true)
+    if not completeBtn then return end
+    completeBtn:EnableMouse(true)
+    completeBtn:SetScript("OnClick", function(_, button)
+        if button == "LeftButton" and not InCombatLockdown() then ShowQuestComplete(questID) end
+    end)
+end
+
 -- ============================================================
 -- Search and zone filtering
 -- ============================================================
@@ -1444,6 +1562,32 @@ local function MatchesSearch(questID, zoneName)
     return Filter.Matches(parts)
 end
 
+-- Quest-type toggles (Sorting & Filtering): hide dailies/weeklies and other
+-- repeatables, grey-level quests, and account (warband) quests.
+local function IsHiddenByTypeFilter(questID)
+    local db = addonTable.db
+    if db.hideRepeatableQuests then
+        local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
+        local info = logIndex and C_QuestLog.GetInfo(logIndex)
+        local frequency = info and info.frequency
+        if frequency and Enum.QuestFrequency
+            and (frequency == Enum.QuestFrequency.Daily or frequency == Enum.QuestFrequency.Weekly) then
+            return true
+        end
+        if C_QuestLog.IsRepeatableQuest and C_QuestLog.IsRepeatableQuest(questID) then return true end
+    end
+    if db.hideTrivialQuests and IsLowLevelQuest(questID) then return true end
+    if db.hideAccountQuests and C_QuestLog.IsAccountQuest and C_QuestLog.IsAccountQuest(questID) then
+        return true
+    end
+    return false
+end
+
+local function HasTypeFilters()
+    local db = addonTable.db
+    return db.hideRepeatableQuests or db.hideTrivialQuests or db.hideAccountQuests
+end
+
 -- The "Completed" and "Low level" chips filter on quest status, not zone.
 local function PassesStatusFilter(questID)
     local mode = Filter.GetZoneMode()
@@ -1453,11 +1597,13 @@ local function PassesStatusFilter(questID)
 end
 
 local function QuestPassesFilter(questID)
-    if not Filter.IsActive() then return true end
+    local typeFilters = HasTypeFilters()
+    if not typeFilters and not Filter.IsActive() then return true end
     local cached = filterResultCache[questID]
     if cached ~= nil then return cached end
     local zoneName = GetQuestZoneName(questID)
-    local pass = Filter.ZoneMatches(zoneName, ucState.hereNames) and PassesStatusFilter(questID)
+    local pass = not (typeFilters and IsHiddenByTypeFilter(questID))
+        and Filter.ZoneMatches(zoneName, ucState.hereNames) and PassesStatusFilter(questID)
         and MatchesSearch(questID, zoneName) or false
     filterResultCache[questID] = pass
     return pass
@@ -1481,7 +1627,7 @@ local function CollectFilterBarData()
         if questID and not seen[questID] then
             seen[questID] = true
             local zoneName = GetQuestZoneName(questID)
-            if MatchesSearch(questID, zoneName) then
+            if MatchesSearch(questID, zoneName) and not (HasTypeFilters() and IsHiddenByTypeFilter(questID)) then
                 data.all = data.all + 1
                 if C_QuestLog.IsComplete(questID) then data.done = data.done + 1 end
                 if IsLowLevelQuest(questID) then data.low = data.low + 1 end
@@ -1840,6 +1986,50 @@ function addonTable.ObjectiveTracker.RequestSettingsUpdate()
     end)
 end
 
+-- Mouse-over fade: when idle (mouse away, out of combat, tracker locked) the
+-- tracker body eases to the configured opacity. Only trackerBody's alpha is
+-- touched (a plain addon frame); trackerFrame's alpha belongs to the combat
+-- state machine. The ticker exists only while the setting is on.
+local ApplyIdleFade
+do
+    local FADE_TICK, FADE_STEP, FADE_DELAY = 0.05, 0.12, 0.6
+    local fadeTicker, lastOver = nil, 0
+
+    local function FadeTick()
+        local db = addonTable.db
+        if not trackerBody or not db then return end
+        local now = GetTime()
+        local combatHolds = db.fadeFullInCombat and InCombatLockdown()
+        if combatHolds or not db.locked or trackerBody:IsMouseOver() then lastOver = now end
+        local target = 1
+        if now - lastOver >= FADE_DELAY then
+            target = math.max(0.05, math.min(1, (tonumber(db.fadeOpacity) or 35) / 100))
+        end
+        local current = trackerBody:GetAlpha()
+        if type(current) ~= "number" or not Secret.CanAccessValue(current) then current = 1 end
+        if math.abs(current - target) < 0.001 then return end
+        if current < target then
+            current = math.min(target, current + FADE_STEP)
+        else
+            current = math.max(target, current - FADE_STEP)
+        end
+        trackerBody:SetAlpha(current)
+    end
+
+    ApplyIdleFade = function()
+        local db = addonTable.db
+        if db.enabled and db.fadeWhenIdle then
+            if not fadeTicker then
+                lastOver = GetTime()
+                fadeTicker = C_Timer.NewTicker(FADE_TICK, FadeTick)
+            end
+        else
+            if fadeTicker then fadeTicker:Cancel(); fadeTicker = nil end
+            if trackerBody then trackerBody:SetAlpha(1) end
+        end
+    end
+end
+
 function addonTable.ObjectiveTracker.UpdateSettings()
     if InCombatLockdown() then
         addonTable.ObjectiveTracker.RequestSettingsUpdate()
@@ -1852,6 +2042,7 @@ function addonTable.ObjectiveTracker.UpdateSettings()
 
     if not enabled then
         StopRuntime()
+        ApplyIdleFade()
         ApplyTrackerState(true)
         UpdateQuestItemButton()
         return
@@ -1938,6 +2129,7 @@ function addonTable.ObjectiveTracker.UpdateSettings()
         questSoundsMuted = false
     end
 
+    ApplyIdleFade()
     ApplyTrackerState(true)
 end
 
@@ -2062,29 +2254,7 @@ local function BuildQuestRenderers(superTrackedQuestID)
                     displayedIDs[questID] = true
                     AddTimerLine(questID)
                     AddQuestObjectives(questID)
-                    if C_QuestLog.IsComplete(questID) then
-                        local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
-                        local isAutoComplete = false
-                        if logIndex then
-                            local info = C_QuestLog.GetInfo(logIndex)
-                            if info then isAutoComplete = info.isAutoComplete or false end
-                            if not isAutoComplete and GetQuestLogIsAutoComplete then
-                                isAutoComplete = GetQuestLogIsAutoComplete(logIndex) == 1
-                            end
-                        end
-                        if isAutoComplete then
-                            local completeBtn = AddLine("|cFFFFD100Click to complete quest|r", false, questID, nil, true)
-                            if completeBtn then
-                                completeBtn:EnableMouse(true)
-                                local qid = questID
-                                completeBtn:SetScript("OnClick", function(self, button)
-                                    if button == "LeftButton" and not InCombatLockdown() then
-                                        ShowQuestComplete(qid)
-                                    end
-                                end)
-                            end
-                        end
-                    end
+                    AddAutoCompleteLine(questID)
                     ucState.yOffset = ucState.yOffset - ITEM_SPACING
                 end
                 if extraIndent then ucState.indent = 0 end
@@ -2115,7 +2285,9 @@ local function BuildQuestRenderers(superTrackedQuestID)
                 btn.Text:ClearAllPoints()
                 btn.Text:SetPoint("TOPLEFT", 8, -2)
                 btn.Text:SetPoint("TOPRIGHT", -26, -2)
-                btn:EnableMouse(false)
+                btn:EnableMouse(true)
+                btn.groupLabel, btn.groupQuests = label, quests
+                btn:SetScript("OnClick", OnGroupHeaderClick)
                 btn:SetScript("OnEnter", nil); btn:SetScript("OnLeave", nil)
                 if btn.ItemBtn and not InCombatLockdown() then btn.ItemBtn:Hide() end
                 if forceOpen then btn.ToggleBtn:Hide() else btn.ToggleBtn:Show() end
@@ -2194,9 +2366,7 @@ local function RenderQuests()
                 end
             end
         end
-        if addonTable.db.sortQuestsByDistance then
-            table.sort(filteredIndices, sortWatchIndexByDistance)
-        end
+        SortQuestList(filteredIndices, true)
         if superTrackedIndex then table.insert(filteredIndices, 1, superTrackedIndex) end
 
         if #filteredIndices > 0 then
@@ -2226,11 +2396,7 @@ local function RenderQuests()
                         table.insert(questsByZone[zoneName], questID)
                     end
                 end
-                if addonTable.db.sortQuestsByDistance then
-                    for _, zoneName in ipairs(zoneOrder) do
-                        table.sort(questsByZone[zoneName], sortByDistanceSq)
-                    end
-                end
+                for _, zoneName in ipairs(zoneOrder) do SortQuestList(questsByZone[zoneName]) end
                 OrderZonesHereFirst(zoneOrder)
                 for _, zoneName in ipairs(zoneOrder) do
                     RenderGroupHeader("zone_" .. zoneName, zoneName, questsByZone[zoneName], 0.7, 0.85, 1.0,
@@ -2266,11 +2432,7 @@ local function RenderQuests()
                         end
                     end
                 end
-                if addonTable.db.sortQuestsByDistance then
-                    for _, name in ipairs(campaignOrder) do
-                        table.sort(questsByCampaign[name], sortByDistanceSq)
-                    end
-                end
+                for _, name in ipairs(campaignOrder) do SortQuestList(questsByCampaign[name]) end
                 for _, campaignName in ipairs(campaignOrder) do
                     RenderGroupHeader("campaign_" .. campaignName, campaignName, questsByCampaign[campaignName], 0.9, 0.7,
                         0.2)
@@ -2648,10 +2810,8 @@ local function RenderCampaignQuests()
         end
     end
     if #flatCampaignQuests == 0 then return end
-    if addonTable.db.sortQuestsByDistance then
-        table.sort(flatCampaignQuests, sortByDistanceSq)
-        for _, name in ipairs(campaignOrder) do table.sort(questsByCampaign[name], sortByDistanceSq) end
-    end
+    SortQuestList(flatCampaignQuests)
+    for _, name in ipairs(campaignOrder) do SortQuestList(questsByCampaign[name]) end
     AddLine("Campaign Quests (" .. #flatCampaignQuests .. ")", true, "campaignQuests")
     if addonTable.charDB.collapsed["campaignQuests"] then
         ucState.yOffset = ucState.yOffset - ITEM_SPACING
@@ -2677,20 +2837,7 @@ local function RenderCampaignQuests()
             displayedIDs[questID] = true
             AddTimerLine(questID)
             AddQuestObjectives(questID)
-            if C_QuestLog.IsComplete(questID) then
-                local logIndex = C_QuestLog.GetLogIndexForQuestID(questID)
-                local isAutoComplete = false
-                if logIndex then
-                    local info = C_QuestLog.GetInfo(logIndex)
-                    if info then isAutoComplete = info.isAutoComplete or false end
-                    if not isAutoComplete and GetQuestLogIsAutoComplete then
-                        isAutoComplete = GetQuestLogIsAutoComplete(logIndex) == 1
-                    end
-                end
-                if isAutoComplete then
-                    AddLine("|cFFFFD100Click to complete quest|r", false, questID, nil, true)
-                end
-            end
+            AddAutoCompleteLine(questID)
             ucState.yOffset = ucState.yOffset - ITEM_SPACING
         end
         if extraIndent then ucState.indent = 0 end
@@ -2725,7 +2872,9 @@ local function RenderCampaignQuests()
                 btn.Text:ClearAllPoints()
                 btn.Text:SetPoint("TOPLEFT", 8, -2)
                 btn.Text:SetPoint("TOPRIGHT", -26, -2)
-                btn:EnableMouse(false)
+                btn:EnableMouse(true)
+                btn.groupLabel, btn.groupQuests = campaignName, remaining
+                btn:SetScript("OnClick", OnGroupHeaderClick)
                 btn:SetScript("OnEnter", nil); btn:SetScript("OnLeave", nil)
                 if btn.ItemBtn and not InCombatLockdown() then btn.ItemBtn:Hide() end
                 btn.ToggleBtn:Show()
@@ -2766,7 +2915,7 @@ local function RenderFavorites()
         end
     end
     if #favoriteList == 0 then return end
-    if addonTable.db.sortQuestsByDistance then table.sort(favoriteList, sortByDistanceSq) end
+    SortQuestList(favoriteList)
     -- Drawn as a section (same header bar as "Quests"), not a zone-style group.
     AddLine("Favorites (" .. #favoriteList .. ")", true, "favorites")
     if addonTable.charDB.collapsed["favorites"] then
@@ -2807,7 +2956,7 @@ local function RefreshCombatObjectives()
             end
             if row.objectiveIndex then
                 row.isSuperTrackedObjective = selected
-                row.ProgressBar:SetAlpha((selected or showAllProgress) and 1 or 0)
+                row.ProgressBar:SetAlpha((selected or showAllProgress or row.isBonusBar) and 1 or 0)
             end
         end
         if not row.released and row.objectiveIndex and row.questID then
@@ -2829,7 +2978,9 @@ local function RefreshCombatObjectives()
                         row.lastLiveText = displayText
                     end
                     local progress, hasProgress = GetObjectiveRowProgress(objective, text)
-                    if (row.isSuperTrackedObjective or showAllProgress) and hasProgress and not finished
+                    local bonus = row.isBonusBar and GetBonusObjectiveProgress(questID, objective)
+                    if bonus then progress, hasProgress = bonus, true end
+                    if (row.isSuperTrackedObjective or showAllProgress or row.isBonusBar) and hasProgress and not finished
                         and progress < 100 and (row.progressReserved or canOverlayBar) then
                         row.ProgressBar:SetValue(math.min(100, math.max(0, progress)))
                         if not row.ProgressBar:IsProtected() then row.ProgressBar:Show() end
@@ -3001,6 +3152,54 @@ UpdateContent = function()
 end
 
 addonTable.ObjectiveTracker.UpdateContent = UpdateContent
+
+-- Keybinds: super-track the nearest watched quest, or the next one in watch
+-- order. SetSuperTrackedQuestID is C-side state (no Blizzard frame is touched);
+-- like every other quest action it is skipped in combat.
+do
+    local function WatchedQuests()
+        local list = {}
+        for i = 1, C_QuestLog.GetNumQuestWatches() do
+            local questID = C_QuestLog.GetQuestIDForQuestWatchIndex(i)
+            if type(questID) == "number" then list[#list + 1] = questID end
+        end
+        return list
+    end
+
+    local function SuperTrack(questID)
+        C_SuperTrack.SetSuperTrackedQuestID(questID)
+        local title = C_QuestLog.GetTitleForQuestID(questID)
+        if type(title) == "string" then print("|cFF00FF96Objective Tracker:|r super-tracking " .. title) end
+    end
+
+    function addonTable.ObjectiveTracker.SuperTrackNearest()
+        if InCombatLockdown() or not addonTable.db or not addonTable.db.enabled then return end
+        if not C_QuestLog.GetDistanceSqToQuest then return end
+        local best, bestDistance
+        for _, questID in ipairs(WatchedQuests()) do
+            local distance = C_QuestLog.GetDistanceSqToQuest(questID)
+            if type(distance) == "number" and (not bestDistance or distance < bestDistance) then
+                best, bestDistance = questID, distance
+            end
+        end
+        if best then SuperTrack(best) end
+    end
+
+    function addonTable.ObjectiveTracker.SuperTrackNext()
+        if InCombatLockdown() or not addonTable.db or not addonTable.db.enabled then return end
+        local list = WatchedQuests()
+        if #list == 0 then return end
+        local current = C_SuperTrack.GetSuperTrackedQuestID()
+        local nextIndex = 1
+        for index, questID in ipairs(list) do
+            if questID == current then nextIndex = index % #list + 1; break end
+        end
+        SuperTrack(list[nextIndex])
+    end
+end
+
+function LunaUITweaks_SuperTrackNearest() addonTable.ObjectiveTracker.SuperTrackNearest() end
+function LunaUITweaks_SuperTrackNext() addonTable.ObjectiveTracker.SuperTrackNext() end
 
 -- Keybind toggle
 function LunaUITweaks_ToggleTracker()

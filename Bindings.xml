@@ -4,4 +4,10 @@
   <Binding name="LUNAUITWEAKS_TOGGLE_TRACKER" category="LUNAOBJTRACKER">
     LunaUITweaks_ToggleTracker()
   </Binding>
+  <Binding name="LUNAUITWEAKS_SUPERTRACK_NEAREST" category="LUNAOBJTRACKER">
+    LunaUITweaks_SuperTrackNearest()
+  </Binding>
+  <Binding name="LUNAUITWEAKS_SUPERTRACK_NEXT" category="LUNAOBJTRACKER">
+    LunaUITweaks_SuperTrackNext()
+  </Binding>
 </Bindings>

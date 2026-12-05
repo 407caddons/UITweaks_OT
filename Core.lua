@@ -8,6 +8,8 @@ addonTable.disabledByEllesmere = IsAddOnLoaded and IsAddOnLoaded("EllesmereUIQue
 if addonTable.disabledByEllesmere then
     -- A previously saved toggle binding may still invoke this global.
     function LunaUITweaks_ToggleTracker() end
+    function LunaUITweaks_SuperTrackNearest() end
+    function LunaUITweaks_SuperTrackNext() end
     return
 end
 
@@ -21,6 +23,8 @@ addonTable.ObjectiveTracker = {}
 BINDING_HEADER_LUNAOBJTRACKER = "Luna's Objective Tracker"
 _G["BINDING_NAME_CLICK LunaQuestItemButton:LeftButton"] = "Use Quest Item (Super Tracked)"
 _G["BINDING_NAME_LUNAUITWEAKS_TOGGLE_TRACKER"] = "Toggle Objective Tracker"
+_G["BINDING_NAME_LUNAUITWEAKS_SUPERTRACK_NEAREST"] = "Super-Track Nearest Quest"
+_G["BINDING_NAME_LUNAUITWEAKS_SUPERTRACK_NEXT"] = "Super-Track Next Tracked Quest"
 
 -- ============================================================
 -- Utilities
@@ -123,6 +127,16 @@ local DEFAULTS = {
     showWQRewardIcons = true,
     showQuestRewardIcons = true,
     showAllObjectiveProgress = false,
+    showBonusProgressBars = true,
+    menuShowOnMap = true,
+    configScroll = 0,
+    questSortBy = "none",
+    hideRepeatableQuests = false,
+    hideTrivialQuests = false,
+    hideAccountQuests = false,
+    fadeWhenIdle = false,
+    fadeOpacity = 35,
+    fadeFullInCombat = true,
     progressBarHeight = 3,
     distanceUpdateInterval = 0,
     soundChannel = "Master",
@@ -183,6 +197,10 @@ local function OnEvent(self, event, loadedName)
     LunaObjectiveTrackerDB = LunaObjectiveTrackerDB or {}
     LunaObjectiveTrackerCharDB = LunaObjectiveTrackerCharDB or {}
     MigrateCharacterState(LunaObjectiveTrackerDB, LunaObjectiveTrackerCharDB)
+    -- "Sort Quests by Distance" became the Quest Sort dropdown.
+    if LunaObjectiveTrackerDB.questSortBy == nil and LunaObjectiveTrackerDB.sortQuestsByDistance then
+        LunaObjectiveTrackerDB.questSortBy = "distance"
+    end
     ApplyDefaults(LunaObjectiveTrackerDB, DEFAULTS)
     ApplyDefaults(LunaObjectiveTrackerCharDB, CHAR_DEFAULTS)
     addonTable.db = LunaObjectiveTrackerDB

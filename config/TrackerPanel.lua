@@ -49,8 +49,8 @@ function addonTable.ConfigSetup.Tracker(panel, tab, configWindow)
     local sectionOffset = 0
     local function CreatePage(title, description)
         local heights = {
-            General = 180, ["Sorting & Filtering"] = 690, Display = 460,
-            Behavior = 480, Sounds = 370, ["Size & Position"] = 470,
+            General = 180, ["Sorting & Filtering"] = 790, Display = 500,
+            Behavior = 590, Sounds = 370, ["Size & Position"] = 470,
             Fonts = 550, Colors = 450,
         }
         local page = CreateFrame("Frame", nil, content)
@@ -82,5 +82,17 @@ function addonTable.ConfigSetup.Tracker(panel, tab, configWindow)
     end
     content:SetHeight(sectionOffset)
     content:SetWidth(math.max(1, scroll:GetWidth()))
+
+    -- Reopening the settings returns to where you were. The offset is a plain
+    -- number in the account DB; both hooks are on addon-owned frames.
+    local function RestoreScroll()
+        local saved = tonumber(addonTable.db.configScroll) or 0
+        scroll:SetVerticalScroll(math.max(0, math.min(saved, scroll:GetVerticalScrollRange() or 0)))
+    end
+    scroll:HookScript("OnVerticalScroll", function(_, offset)
+        if type(offset) == "number" then addonTable.db.configScroll = offset end
+    end)
+    root:HookScript("OnShow", function() addonTable.Core.SafeAfter(0.05, RestoreScroll) end)
+    addonTable.Core.SafeAfter(0.05, RestoreScroll)
     Theme.SkinTree(root)
 end

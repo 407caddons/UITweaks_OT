@@ -505,6 +505,338 @@ do
     print("PASS: progress bars reserve layout space at render time")
 end
 
+-- Bonus-objective bars, quest sort modes, quest-type filters and idle fade.
+do
+    combat = false
+    local addObjectives = upvalue(upvalue(renderers.worldQuests, "RenderSingleWQ"), "AddQuestObjectives")
+    local showProgress = upvalue(addObjectives, "ShowObjectiveProgress")
+    local getBonus = upvalue(showProgress, "GetBonusObjectiveProgress")
+    local taskFacade = upvalue(getBonus, "C_TaskQuest")
+    local savedObjective, savedSelected = objectives[1], selected
+    local savedInfo = taskFacade.GetQuestProgressBarInfo
+    selected = 202
+    objectives[1] = { text = "Bonus Objective", type = "progressbar", finished = false, numFulfilled = 0,
+        numRequired = 100 }
+    taskFacade.GetQuestProgressBarInfo = function() return 45 end
+    addon.db.showBonusProgressBars = true
+    addon.db.showAllObjectiveProgress = nil
+    upvalue(refresh, "questModel").BeginPass()
+    state.yOffset = -5
+    addObjectives(101)
+    local bonusRow = pool[#pool]
+    assert(bonusRow.isBonusBar and bonusRow.ProgressBar.shown and bonusRow.ProgressBar.value == 45,
+        "a progress-bar objective shows its own percentage without any other setting")
+    taskFacade.GetQuestProgressBarInfo = function() return secret end
+    objectives[1].text = "Bonus 30%"
+    assert(getBonus(101, objectives[1]) == 30, "unreadable percentage falls back to the objective text")
+    taskFacade.GetQuestProgressBarInfo = function() return 70 end
+    combat = true
+    refresh()
+    assert(bonusRow.ProgressBar.value == 70 and bonusRow.ProgressBar.shown,
+        "bonus bar keeps updating in combat")
+    combat = false
+    addon.db.showBonusProgressBars = false
+    assert(getBonus(101, objectives[1]) == nil, "setting off disables bonus bars")
+    addon.db.showBonusProgressBars = true
+    assert(getBonus(101, { type = "monster", text = "3/5" }) == nil, "only progress-bar objectives qualify")
+    taskFacade.GetQuestProgressBarInfo = savedInfo
+    objectives[1], selected = savedObjective, savedSelected
+    print("PASS: bonus objective progress bars (setting, secret fallback, combat updates)")
+end
+do
+    combat = false
+    local SortQuestList = upvalue(renderers.quests, "SortQuestList")
+    local facade = upvalue(upvalue(SortQuestList, "SortKey"), "C_QuestLog")
+    local trackerQuests = upvalue(SortQuestList, "trackerQuests")
+    local data = {
+        [1] = { dist = 30, level = 12, name = "Charlie", log = 3 },
+        [2] = { dist = 10, level = 40, name = "alpha", log = 1 },
+        [3] = { dist = 20, level = 5, name = "Bravo", log = 2 },
+        [4] = { dist = nil, level = nil, name = nil, log = nil },
+    }
+    local saved = {}
+    for _, key in ipairs({ "GetDistanceSqToQuest", "GetLogIndexForQuestID", "GetTitleForQuestID", "GetInfo" }) do
+        saved[key] = facade[key]
+    end
+    facade.GetDistanceSqToQuest = function(id) return data[id].dist end
+    facade.GetLogIndexForQuestID = function(id) return data[id].log or nil end
+    facade.GetTitleForQuestID = function(id) return data[id].name end
+    facade.GetInfo = function(index)
+        for id, entry in pairs(data) do if entry.log == index then return { level = entry.level } end end
+    end
+    local function order(mode, list, indices)
+        addon.db.questSortBy = mode
+        list = list or { 1, 2, 3, 4 }
+        SortQuestList(list, indices)
+        return table.concat(list, ",")
+    end
+    assert(order("none") == "1,2,3,4", "no sort keeps the watch order")
+    assert(order("distance") == "2,3,1,4", "nearest first, unknown distance last")
+    assert(order("level") == "4,3,1,2", "by quest level, unknown first")
+    assert(order("name") == "4,2,3,1", "empty name sorts first, then alpha, Bravo, Charlie")
+    assert(order("log") == "2,3,1,4", "quest log order, unknown last")
+    assert(order("bogus") == "1,2,3,4", "an unknown mode falls back to none")
+    -- Index lists sort by the quest they point at.
+    for i = 1, 4 do trackerQuests[i] = i * 10 end
+    data[10], data[20], data[30], data[40] = data[2], data[3], data[1], data[4]
+    assert(order("distance", { 1, 2, 3, 4 }, true) == "1,2,3,4", "indices map through trackerQuests")
+    assert(order("name", { 3, 2, 1, 4 }, true) == "4,1,2,3", "index lists sort by the quest they hold")
+    wipe(trackerQuests)
+    for key, func in pairs(saved) do facade[key] = func end
+    addon.db.questSortBy = "none"
+    print("PASS: quest sort modes (distance, level, name, log) with per-sort keys")
+end
+do
+    combat = false
+    local QuestPassesFilter = upvalue(renderers.quests, "QuestPassesFilter")
+    local hidden = upvalue(QuestPassesFilter, "IsHiddenByTypeFilter")
+    local facade = upvalue(hidden, "C_QuestLog")
+    local cache = upvalue(QuestPassesFilter, "filterResultCache")
+    local saved = {}
+    for _, key in ipairs({ "GetLogIndexForQuestID", "GetInfo", "IsRepeatableQuest", "IsAccountQuest",
+        "IsQuestTrivial", "GetHeaderIndexForQuest" }) do saved[key] = facade[key] end
+    Enum.QuestFrequency = { Default = 0, Daily = 1, Weekly = 2 }
+    local quests = {
+        [1] = { frequency = 0 }, [2] = { frequency = 1 }, [3] = { frequency = 2 },
+        [4] = { frequency = 0, trivial = true }, [5] = { frequency = 0, account = true },
+        [6] = { frequency = 0, repeatable = true },
+    }
+    facade.GetLogIndexForQuestID = function(id) return id end
+    facade.GetInfo = function(id) return quests[id] and { frequency = quests[id].frequency } end
+    facade.IsRepeatableQuest = function(id) return quests[id].repeatable == true end
+    facade.IsAccountQuest = function(id) return quests[id].account == true end
+    facade.IsQuestTrivial = function(id) return quests[id].trivial == true end
+    facade.GetHeaderIndexForQuest = function() return nil end
+    local function passes(id) wipe(cache); return QuestPassesFilter(id) end
+    for id = 1, 6 do assert(passes(id), "no filters: every quest passes") end
+    addon.db.hideRepeatableQuests = true
+    assert(passes(1) and not passes(2) and not passes(3) and passes(4) and not passes(6),
+        "repeatable toggle hides dailies, weeklies and repeatables")
+    addon.db.hideRepeatableQuests, addon.db.hideTrivialQuests = false, true
+    assert(passes(1) and passes(2) and not passes(4), "trivial toggle hides grey quests")
+    addon.db.hideTrivialQuests, addon.db.hideAccountQuests = false, true
+    assert(passes(1) and not passes(5), "account toggle hides account quests")
+    facade.IsAccountQuest = nil
+    assert(passes(5), "a client without the API never hides anything")
+    addon.db.hideAccountQuests = false
+    for key, func in pairs(saved) do facade[key] = func end
+    Enum.QuestFrequency = nil
+    wipe(cache)
+    print("PASS: quest type filters (repeatable, trivial, account) with API feature detection")
+end
+do
+    combat = false
+    local applyFade = upvalue(addon.ObjectiveTracker.UpdateSettings, "ApplyIdleFade")
+    local tick = upvalue(applyFade, "FadeTick")
+    local realTime, realTimer = GetTime, C_Timer.NewTicker
+    local now, over, tickers, cancelled = 100, false, 0, 0
+    GetTime = function() return now end
+    C_Timer.NewTicker = function() tickers = tickers + 1; return { Cancel = function() cancelled = cancelled + 1 end } end
+    local body = { alpha = 1 }
+    function body:SetAlpha(a) self.alpha = a end
+    function body:GetAlpha() return self.alpha end
+    function body:IsMouseOver() return over end
+    setUpvalue(tick, "trackerBody", body)
+    setUpvalue(applyFade, "trackerBody", body)
+    addon.db.enabled, addon.db.locked, addon.db.fadeOpacity = true, true, 30
+    addon.db.fadeWhenIdle = false
+    applyFade()
+    assert(tickers == 0 and body.alpha == 1, "no ticker while the setting is off")
+    addon.db.fadeWhenIdle = true
+    applyFade(); applyFade()
+    assert(tickers == 1, "one ticker only, however often settings are applied")
+    now = now + 1
+    tick()
+    assert(body.alpha < 1 and body.alpha > 0.3, "fades gradually when idle")
+    for _ = 1, 20 do tick() end
+    assert(math.abs(body.alpha - 0.30) < 0.001, "settles at the configured opacity")
+    over = true; tick()
+    assert(body.alpha > 0.3, "mouse-over brings it back")
+    for _ = 1, 20 do tick() end
+    assert(body.alpha == 1, "fully visible while hovered")
+    over = false; now = now + 0.2; tick()
+    assert(body.alpha == 1, "short hold before fading again")
+    now = now + 1; combat = true
+    addon.db.fadeFullInCombat = true
+    tick()
+    assert(body.alpha == 1, "full opacity in combat by default")
+    addon.db.fadeFullInCombat = false
+    now = now + 1
+    for _ = 1, 20 do tick() end
+    assert(body.alpha < 1, "with the option off, it fades (and stays faded) in combat")
+    over = true; tick()
+    assert(body.alpha > 0.3, "hovering still reveals it in combat")
+    over = false; addon.db.fadeFullInCombat = true
+    for _ = 1, 20 do tick() end
+    assert(body.alpha == 1, "turning the option back on restores full opacity in combat")
+    combat = false; now = now + 1
+    addon.db.locked = false
+    tick()
+    assert(body.alpha == 1, "never fades while the tracker is unlocked")
+    addon.db.locked = true
+    now = now + 1; for _ = 1, 20 do tick() end
+    assert(body.alpha < 1)
+    addon.db.fadeWhenIdle = false
+    applyFade()
+    assert(cancelled == 1 and body.alpha == 1, "turning the setting off stops the ticker and restores opacity")
+    GetTime, C_Timer.NewTicker = realTime, realTimer
+    setUpvalue(tick, "trackerBody", nil)
+    setUpvalue(applyFade, "trackerBody", nil)
+    addon.db.fadeOpacity = 35
+    print("PASS: idle fade (ticker lifecycle, hover, combat, unlocked, opacity)")
+end
+
+-- Group menu, quest menu entries, auto-complete row, chat link and super-track keybinds.
+do
+    combat = false
+    local renderCampaign = renderers.campaignQuests
+    local addAutoComplete = upvalue(renderCampaign, "AddAutoCompleteLine")
+    local facade = upvalue(addAutoComplete, "C_QuestLog")
+    local isAutoComplete = upvalue(addAutoComplete, "IsAutoCompleteQuest")
+    local saved = {}
+    local function stub(name, func) if saved[name] == nil then saved[name] = facade[name] or false end facade[name] = func end
+    local function restore() for k, v in pairs(saved) do facade[k] = v or nil end wipe(saved) end
+
+    -- The campaign copy of "Click to complete quest" must be clickable.
+    stub("IsComplete", function() return true end)
+    stub("GetLogIndexForQuestID", function() return 1 end)
+    stub("GetInfo", function() return { isAutoComplete = true } end)
+    local completed
+    local realShow = ShowQuestComplete
+    ShowQuestComplete = function(id) completed = id end
+    assert(isAutoComplete(555), "auto-complete quests are detected")
+    local before = #pool
+    state.yOffset = -5
+    addAutoComplete(555)
+    local row = pool[#pool]
+    assert(#pool >= before and row.scripts.OnClick, "the complete row has its own click handler")
+    row.scripts.OnClick(row, "LeftButton")
+    assert(completed == 555, "clicking the row completes the quest")
+    completed = nil
+    combat = true
+    row.scripts.OnClick(row, "LeftButton")
+    assert(completed == nil, "no completing in combat")
+    combat = false
+    stub("GetInfo", function() return { isAutoComplete = false } end)
+    local rowsBefore = #pool
+    addAutoComplete(556)
+    assert(#pool == rowsBefore, "ordinary completed quests get no complete row")
+    ShowQuestComplete = realShow
+    restore()
+    print("PASS: shared auto-complete row is clickable (campaign copy fixed), never in combat")
+end
+do
+    combat = false
+    local addLine = upvalue(renderers.scenarios, "AddLine")
+    local onClick = upvalue(addLine, "OnQuestClick")
+    local openMenu = upvalue(onClick, "OpenQuestMenu")
+    local openGroup = upvalue(upvalue(upvalue(renderers.quests, "BuildQuestRenderers"), "OnGroupHeaderClick"),
+        "OpenGroupMenu")
+    local link = upvalue(onClick, "LinkQuestInChat")
+    local facade = upvalue(openMenu, "C_QuestLog")
+    local savedFacade, savedMenu, savedGroup = {}, addon.QuestMenu, rawget(_G, "IsInGroup")
+    local function stub(name, func) if savedFacade[name] == nil then savedFacade[name] = facade[name] or false end facade[name] = func end
+    local opened
+    addon.QuestMenu = { Open = function(title, entries) opened = { title = title, entries = entries } end }
+    IsInGroup = function() return false end
+    stub("GetTitleForQuestID", function() return "Test Quest" end)
+    stub("GetQuestWatchType", function() return nil end)
+    local function texts()
+        local list = {}
+        for _, e in ipairs(opened.entries) do list[#list + 1] = e.text end
+        return table.concat(list, "|")
+    end
+    addon.db.menuShowOnMap = true
+    openMenu(101)
+    assert(texts():find("Link in chat", 1, true) and texts():find("Show on map", 1, true),
+        "quest menu offers Link in chat and Show on map")
+    addon.db.menuShowOnMap = false
+    openMenu(101)
+    assert(texts():find("Link in chat", 1, true) and not texts():find("Show on map", 1, true),
+        "Show on map entry can be turned off")
+    addon.db.menuShowOnMap = true
+    combat = true
+    opened = nil; openMenu(101)
+    assert(opened == nil, "menus never open in combat")
+    combat = false
+
+    -- Chat link: same insert / open-chat path as Shift+click.
+    local inserted, opened_chat
+    GetQuestLink = function(id) return "[quest:" .. id .. "]" end
+    ChatFrame1EditBox = { IsShown = function() return true end, Insert = function(_, text) inserted = text end }
+    ChatFrame_OpenChat = function(text) opened_chat = text end
+    link(101)
+    assert(inserted == "[quest:101]" and not opened_chat, "open edit box receives the link")
+    ChatFrame1EditBox.IsShown = function() return false end
+    link(102)
+    assert(opened_chat == "[quest:102]", "closed edit box opens chat with the link")
+    GetQuestLink, ChatFrame1EditBox, ChatFrame_OpenChat = nil, nil, nil
+
+    -- Group menu: bulk track / untrack through C-side watch calls only.
+    local wasWatched = { [1] = 1, [2] = 1, [3] = nil, [4] = nil }
+    local done = { [1] = true, [2] = false }
+    local calls = {}
+    stub("GetQuestWatchType", function(id) return wasWatched[id] end)
+    stub("IsComplete", function(id) return done[id] == true end)
+    stub("IsWorldQuest", function() return false end)
+    stub("AddQuestWatch", function(id) calls[#calls + 1] = "add" .. id end)
+    stub("RemoveQuestWatch", function(id) calls[#calls + 1] = "remove" .. id end)
+    openGroup("Elwynn", { 1, 2, 3, 4 })
+    local e = opened.entries
+    assert(opened.title == "Elwynn" and #e == 3)
+    assert(e[1].text == "Track all (2)" and e[2].text == "Untrack completed (1)" and e[3].text == "Untrack all (2)")
+    assert(e[3].confirm, "untrack all needs a second click")
+    e[1].func(); e[2].func(); e[3].func()
+    assert(table.concat(calls, ",") == "add3,add4,remove1,remove1,remove2", "bulk actions only call watch APIs")
+    combat = true
+    wipe(calls); e[1].func()
+    assert(#calls == 0, "bulk actions do nothing in combat")
+    combat = false
+    wipe(wasWatched)
+    openGroup("Empty", { 1 })
+    assert(opened.entries[2].disabled and opened.entries[3].disabled and not opened.entries[1].disabled)
+    for k, v in pairs(savedFacade) do facade[k] = v or nil end
+    addon.QuestMenu, IsInGroup = savedMenu, savedGroup
+    print("PASS: quest menu entries, chat link, and group header bulk track/untrack menu")
+end
+do
+    combat = false
+    local nearest, nextQuest = addon.ObjectiveTracker.SuperTrackNearest, addon.ObjectiveTracker.SuperTrackNext
+    assert(nearest and nextQuest and LunaUITweaks_SuperTrackNearest and LunaUITweaks_SuperTrackNext,
+        "keybind targets exist")
+    local facade = upvalue(upvalue(nearest, "WatchedQuests"), "C_QuestLog")
+    local savedFacade = {}
+    local function stub(name, func) if savedFacade[name] == nil then savedFacade[name] = facade[name] or false end facade[name] = func end
+    local watches = { 11, 22, 33 }
+    local distances = { [11] = 300, [22] = 100, [33] = 200 }
+    stub("GetNumQuestWatches", function() return #watches end)
+    stub("GetQuestIDForQuestWatchIndex", function(i) return watches[i] end)
+    stub("GetDistanceSqToQuest", function(id) return distances[id] end)
+    stub("GetTitleForQuestID", function() return nil end)
+    local savedSelected = selected
+    nearest()
+    assert(selected == 22, "nearest watched quest is super-tracked")
+    distances[22] = nil
+    nearest()
+    assert(selected == 33, "quests without a distance are skipped")
+    selected = 11; nextQuest()
+    assert(selected == 22, "next follows the watch order")
+    selected = 33; nextQuest()
+    assert(selected == 11, "next wraps around")
+    selected = 999; nextQuest()
+    assert(selected == 11, "next starts from the first when nothing in the list is super-tracked")
+    local before = #mutations
+    combat = true; selected = 33; nextQuest(); nearest()
+    assert(selected == 33 and #mutations == before, "keybinds do nothing in combat")
+    combat = false
+    watches = {}
+    selected = 5; nextQuest(); nearest()
+    assert(selected == 5, "no watched quests: nothing changes")
+    for k, v in pairs(savedFacade) do facade[k] = v or nil end
+    selected = savedSelected
+    print("PASS: super-track nearest/next keybinds")
+end
+
 local suppression = upvalue(upvalue(update, "ApplyTrackerState"), "ApplyNativeTrackerSuppression")
 ObjectiveTrackerFrame = frame()
 function ObjectiveTrackerFrame:GetAlpha() return self.alpha or 1 end
