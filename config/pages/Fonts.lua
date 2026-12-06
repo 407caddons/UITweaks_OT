@@ -20,11 +20,11 @@ addonTable.ConfigPages.Fonts = function(panel, ctx)
             UpdateTracker()
         end,
         20,
-        -37
+        -15
     )
 
     local headerSizeSlider = CreateLabeledSlider("UIThingsTrackerHeaderSizeSlider", panel)
-    headerSizeSlider:SetPoint("TOPLEFT", 20, -100)
+    headerSizeSlider:SetPoint("TOPLEFT", 320, -35)
     headerSizeSlider:SetMinMaxValues(8, 32)
     headerSizeSlider:SetValueStep(1)
     headerSizeSlider:SetObeyStepOnDrag(true)
@@ -50,11 +50,11 @@ addonTable.ConfigPages.Fonts = function(panel, ctx)
             UpdateTracker()
         end,
         20,
-        -187
+        -90
     )
 
     local detailSizeSlider = CreateLabeledSlider("UIThingsTrackerDetailSizeSlider", panel)
-    detailSizeSlider:SetPoint("TOPLEFT", 20, -250)
+    detailSizeSlider:SetPoint("TOPLEFT", 320, -110)
     detailSizeSlider:SetMinMaxValues(8, 32)
     detailSizeSlider:SetValueStep(1)
     detailSizeSlider:SetObeyStepOnDrag(true)
@@ -80,11 +80,11 @@ addonTable.ConfigPages.Fonts = function(panel, ctx)
             UpdateTracker()
         end,
         20,
-        -337
+        -165
     )
 
     local sectionSizeSlider = CreateLabeledSlider("UIThingsTrackerSectionSizeSlider", panel)
-    sectionSizeSlider:SetPoint("TOPLEFT", 20, -400)
+    sectionSizeSlider:SetPoint("TOPLEFT", 320, -185)
     sectionSizeSlider:SetMinMaxValues(8, 32)
     sectionSizeSlider:SetValueStep(1)
     sectionSizeSlider:SetObeyStepOnDrag(true)

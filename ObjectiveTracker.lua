@@ -182,18 +182,19 @@ do
     ShareQuest = function(questID)
         if IsInGroup() and C_QuestLog.IsPushableQuest(questID) then
             C_QuestLog.SetSelectedQuest(questID)
-            QuestLogPushQuest()
+            if QuestLogPushQuest then QuestLogPushQuest() end
         end
     end
 
     -- Same chat-box path as Shift+click. A link is plain text, so combat is fine.
     LinkQuestInChat = function(questID)
-        local questLink = GetQuestLink(questID)
+        local getLink = _G.GetQuestLink or (_G.C_QuestLog and _G.C_QuestLog.GetQuestLink)
+        local questLink = getLink and getLink(questID)
         if not questLink then return end
         if ChatFrame1EditBox and ChatFrame1EditBox:IsShown() then
             ChatFrame1EditBox:Insert(questLink)
         else
-            ChatFrame_OpenChat(questLink)
+            if ChatFrame_OpenChat then ChatFrame_OpenChat(questLink) end
         end
     end
 
@@ -390,7 +391,7 @@ local function OnQuestClick(self, button)
     if button == "LeftButton" and not InCombatLockdown() and self.questID and type(self.questID) == "number" then
         local questID = self.questID
         if C_QuestLog.IsComplete(questID) and IsAutoCompleteQuest(questID) then
-            ShowQuestComplete(questID)
+            if ShowQuestComplete then ShowQuestComplete(questID) end
             return
         end
     end
@@ -1523,7 +1524,7 @@ local function AddAutoCompleteLine(questID)
     if not completeBtn then return end
     completeBtn:EnableMouse(true)
     completeBtn:SetScript("OnClick", function(_, button)
-        if button == "LeftButton" and not InCombatLockdown() then ShowQuestComplete(questID) end
+        if button == "LeftButton" and not InCombatLockdown() and ShowQuestComplete then ShowQuestComplete(questID) end
     end)
 end
 

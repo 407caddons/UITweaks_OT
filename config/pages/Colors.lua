@@ -144,7 +144,7 @@ addonTable.ConfigPages.Colors = function(panel, ctx)
 
     -- Row 2: Quest Name, Objective
     local questNameColorLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    questNameColorLabel:SetPoint("TOPLEFT", 20, -135)
+    questNameColorLabel:SetPoint("TOPLEFT", 320, -15)
     questNameColorLabel:SetText("Quest Name:")
 
     local qnc = addonTable.db.questNameColor or { r = 1, g = 1, b = 1, a = 1 }
@@ -182,7 +182,7 @@ addonTable.ConfigPages.Colors = function(panel, ctx)
     end)
 
     local objColorLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    objColorLabel:SetPoint("TOPLEFT", 20, -175)
+    objColorLabel:SetPoint("TOPLEFT", 320, -55)
     objColorLabel:SetText("Objective:")
 
     local occ = addonTable.db.objectiveColor or { r = 0.8, g = 0.8, b = 0.8, a = 1 }
@@ -222,7 +222,7 @@ addonTable.ConfigPages.Colors = function(panel, ctx)
     -- Row 3: Border + color, Background + color
     local borderCheckbox = CreateFrame("CheckButton", "UIThingsTrackerBorderCheckbox", panel,
         "ChatConfigCheckButtonTemplate")
-    borderCheckbox:SetPoint("TOPLEFT", 20, -225)
+    borderCheckbox:SetPoint("TOPLEFT", 20, -145)
     borderCheckbox:SetHitRectInsets(0, -80, 0, 0)
     SetCheckButtonLabel(borderCheckbox, "Show Border")
     borderCheckbox:SetChecked(addonTable.db.showBorder)
@@ -232,7 +232,7 @@ addonTable.ConfigPages.Colors = function(panel, ctx)
     end)
 
     local borderColorLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    borderColorLabel:SetPoint("TOPLEFT", 20, -265)
+    borderColorLabel:SetPoint("TOPLEFT", 175, -151)
     borderColorLabel:SetText("Color:")
 
     local borderColorSwatch = CreateFrame("Button", nil, panel)
@@ -280,7 +280,7 @@ addonTable.ConfigPages.Colors = function(panel, ctx)
 
     local bgCheckbox = CreateFrame("CheckButton", "UIThingsTrackerBgCheckbox", panel,
         "ChatConfigCheckButtonTemplate")
-    bgCheckbox:SetPoint("TOPLEFT", 20, -315)
+    bgCheckbox:SetPoint("TOPLEFT", 320, -145)
     bgCheckbox:SetHitRectInsets(0, -110, 0, 0)
     SetCheckButtonLabel(bgCheckbox, "Show Background")
     bgCheckbox:SetChecked(addonTable.db.showBackground)
@@ -290,7 +290,7 @@ addonTable.ConfigPages.Colors = function(panel, ctx)
     end)
 
     local bgColorLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    bgColorLabel:SetPoint("TOPLEFT", 20, -355)
+    bgColorLabel:SetPoint("TOPLEFT", 475, -151)
     bgColorLabel:SetText("Color:")
 
     local bgColorSwatch = CreateFrame("Button", nil, panel)

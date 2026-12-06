@@ -50,8 +50,8 @@ function addonTable.ConfigSetup.Tracker(panel, tab, configWindow)
     local function CreatePage(title, description)
         local heights = {
             General = 180, ["Sorting & Filtering"] = 790, Display = 500,
-            Behavior = 590, Sounds = 370, ["Size & Position"] = 470,
-            Fonts = 550, Colors = 450,
+            Behavior = 590, Sounds = 370, ["Size & Position"] = 280,
+            Fonts = 270, Colors = 230,
         }
         local page = CreateFrame("Frame", nil, content)
         page:SetPoint("TOPLEFT", 0, -sectionOffset)
