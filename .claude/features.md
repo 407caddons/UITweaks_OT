@@ -1,7 +1,7 @@
 # Feature Suggestions — LunaUITweaks_ObjectiveTracker
-_Date: 2026-12-05_ (updated from 2026-11-27)
+_Date: 2026-12-06_ (updated from 2026-12-05)
 
-**Status:** items marked **✅ Done** shipped in v1.6.0 (tooltip preview, quest menu, per-character state, progress bars, reward icons, filter chips). v1.6.1 and v1.6.2 had no new features (a file split and a Retail Interface bump).
+**Status:** items marked **✅ Done** shipped in v1.6.0 (tooltip preview, quest menu, per-character state, progress bars, reward icons, filter chips) or v1.7.0 (idle fade, sort modes and type filters, bonus-objective bars, group header menu, keybinds, quest menu extras, scroll memory). v1.6.1, v1.6.2 and v1.7.1 had no new features. Still open: #2, #10-13, and the new ideas under "New ideas (2026-12-06)".
 
 Ease scale:
 - **Easy**: 1-2h, mostly config/UI
@@ -94,6 +94,28 @@ Remember collapsed config pages and scroll position between `/lot` openings.
 - **Ease:** Easy
 - **Notes:** the panel now builds each page from `PAGES`, so a saved last-open page key in the char DB is trivial.
 - **Done:** the settings panel is one long scrolling page, so it remembers the scroll offset (`configScroll`) and returns to it when reopened.
+
+## New ideas (2026-12-06)
+
+### 14. Collapse all / expand all
+A small control (or a header right-click entry) that collapses every section and group at once.
+- **Ease:** Easy
+- **Notes:** `charDB.collapsed` is already a flat key table; set or clear the keys the current render produced, then `UpdateContent`. Reuse `OpenGroupMenu`'s addon-owned menu.
+
+### 15. Quest count in the Quests header
+Show `Quests (12/35)` (tracked or in the log, against the 35-quest cap). `C_QuestLog.GetNumQuestLogEntries` is already read.
+- **Ease:** Easy
+- **Notes:** a Display checkbox. Out-of-combat value is fine; keep the last readable one if it comes back secret.
+
+### 16. Hide in more instance types
+"Hide in combat / M+ / raid" exists. Add arenas, battlegrounds and delves as independent toggles.
+- **Ease:** Easy
+- **Notes:** `IsInInstance()` instance types; extend the existing `[combat] hide; show` driver logic without stacking manual `Hide()` calls (see CLAUDE.md).
+
+### 17. Text outline / shadow per font level
+An Outline option (None / Outline / Thick) next to each font on the Fonts page, for readability over bright backgrounds.
+- **Ease:** Easy
+- **Notes:** the font flags argument of `SetFont` is already passed in one place per level. The two-column Fonts page has room for a small dropdown beside each size slider.
 
 ## Bigger Additions
 

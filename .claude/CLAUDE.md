@@ -154,7 +154,7 @@ A visibility driver re-evaluates on its own, so don't stack a manual `Hide()` on
 
 ## Daily Prompts (2)
 
-Each of these prompts may have been done already today — use existing files as a baseline and mark changes.
+Each of these prompts may have been done already today — use existing files as a baseline and mark changes. Move all fixed or completed items to the end so there is a record but it becomes more readable.
 
 1. In-depth code review: performance, readability, memory leaks. Write to `.claude/codereview.md`.
 2. Suggest possible future features with ease estimates. Write to `.claude/features.md`.

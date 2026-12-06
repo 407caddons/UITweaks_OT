@@ -68,13 +68,18 @@ end
 -- These wrappers are LOCAL to Luna. They never replace a Blizzard global or
 -- function. pcall handles unavailable APIs, not taint; Snapshot is the actual
 -- value boundary. Missing APIs stay missing so existing capability checks work.
+local function capture(...)
+    return { n = select("#", ...), ... }
+end
+local function callCaptured(func, ...)
+    return capture(func(...))
+end
+
 function Secret.WrapQuery(func, fallback)
     if type(func) ~= "function" then return nil end
     return function(...)
-        local function capture(...)
-            return { n = select("#", ...), ... }
-        end
-        local ok, result = pcall(function(...) return capture(func(...)) end, ...)
+        -- No per-call closures: this wrapper runs for every quest API read.
+        local ok, result = pcall(callCaptured, func, ...)
         if not ok then return fallback end
         for i = 1, result.n do
             local value = result[i]

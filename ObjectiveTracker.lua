@@ -847,6 +847,7 @@ local useMetric = not (GetLocale() == "enUS" or GetLocale() == "enGB")
 -- Last readable XP reward per quest. The API can return a secret value in
 -- combat; the cached number is shown instead and never compared when secret.
 local questXPCache = {}
+local ForgetQuestCaches
 local function GetQuestXPText(questID)
     if not addonTable.db.showQuestXP or not GetQuestLogRewardXP then return nil end
     local ok, xp = pcall(GetQuestLogRewardXP, questID)
@@ -883,6 +884,16 @@ local function GetDistanceString(questID)
 end
 
 local questLineCache = {}
+ForgetQuestCaches = function(questID)
+    questXPCache[questID] = nil
+    questLineCache[questID] = nil
+end
+local function SetQuestLineCache(questID, str)
+    local entry = questLineCache[questID]
+    if not entry then entry = {}; questLineCache[questID] = entry end
+    entry.str, entry.expiry = str, GetTime() + 30
+    return str
+end
 local function GetQuestLineString(questID)
     if not addonTable.db.showQuestLineProgress then return "" end
     if not C_QuestLine or not C_QuestLine.GetQuestLineInfo then return "" end
@@ -891,13 +902,11 @@ local function GetQuestLineString(questID)
     local mapID = C_Map.GetBestMapForUnit("player")
     local lineInfo = C_QuestLine.GetQuestLineInfo(questID, mapID)
     if not lineInfo or not lineInfo.questLineID then
-        questLineCache[questID] = { str = "", expiry = GetTime() + 30 }
-        return ""
+        return SetQuestLineCache(questID, "")
     end
     local quests = C_QuestLine.GetQuestLineQuests(lineInfo.questLineID)
     if not quests or #quests == 0 then
-        questLineCache[questID] = { str = "", expiry = GetTime() + 30 }
-        return ""
+        return SetQuestLineCache(questID, "")
     end
     local currentStep = 0
     local totalSteps = #quests
@@ -914,8 +923,7 @@ local function GetQuestLineString(questID)
         currentStep = completed + 1
     end
     local str = string.format(" |cFF888888(%d/%d)|r", currentStep, totalSteps)
-    questLineCache[questID] = { str = str, expiry = GetTime() + 30 }
-    return str
+    return SetQuestLineCache(questID, str)
 end
 
 -- Quest/objective completion sound tracking
@@ -3364,6 +3372,7 @@ SetupTrackerEvents = function()
                 prevObjectiveState[questID] = nil
                 prevQuestComplete[questID] = nil
                 QuestRewards.Forget(questID)
+                ForgetQuestCaches(questID)
                 if savedSuperTrackedQuestID == questID then
                     savedSuperTrackedQuestID = nil
                 end

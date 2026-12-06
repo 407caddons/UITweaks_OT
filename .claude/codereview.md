@@ -1,6 +1,6 @@
-# WoW Lua Code Review — 2026-12-05
+# WoW Lua Code Review — 2026-12-06
 
-(Updated from the 2026-11-27 pass. Code is at v1.6.2.)
+(Updated from the 2026-12-05 pass. Code is at v1.7.1 plus uncommitted memory fixes.)
 
 Each item is marked:
 - **[carryover]**: still present from the previous pass
@@ -11,6 +11,12 @@ Each item is marked:
 Line numbers are for the current tree. Focus: performance, readability, memory leaks.
 
 ## What changed since the last pass
+
+- **2026-12-06:** v1.7.0 (idle fade, sort modes, type filters, bonus bars, group menu, keybinds) and v1.7.1 (two-column settings, guards for optional Blizzard globals) shipped. `ObjectiveTracker.lua` is 3,448 lines, 184 of 200 top-level locals.
+- Memory pass (after a 15 MB reading in the addon list): `Secret.WrapQuery` no longer allocates closures per call, and the XP and quest-line caches are cleared on `QUEST_REMOVED` (see Performance and Leaks). No unbounded growth was found. Most of the reading is short-lived garbage from snapshotting API results.
+- Everything below the 2026-12-05 pass was re-checked against the tree. Items not marked otherwise are still present.
+
+### Earlier (2026-12-05)
 
 - `ObjectiveTracker.lua` was split. It went from ~3,600 lines to 3,239, and top-level locals went from 194 to 175.
   - `utils/QuestRewards.lua` holds reputation text, reward icons, the WQ icon and `WithSelectedQuest`.
@@ -57,17 +63,16 @@ None found.
 
 To measure, wrap `UpdateContent` with `debugprofilestop()` and `collectgarbage("count")`, then trigger a burst of `QUEST_LOG_UPDATE` with 20+ tracked quests.
 
-- **utils/Secret.lua:71-93 (`WrapQuery`): two closures and a table per call [carryover]**
-  - Every wrapped API call allocates the `capture` closure, the inner closure for `pcall`, and the result table. Table results also pay for `Snapshot`.
-  - Fix: hoist `capture` to module scope and call `capture(pcall(func, ...))` directly.
-  - New code adds callers: `QuestRewards.GetWorldQuestIcon` also builds a closure per call (`pcall(function() return RewardAPI.NumRewards(questID) end)`, `utils/QuestRewards.lua:153`). Call `pcall(RewardAPI.NumRewards, questID)` instead.
+- **[fixed] `utils/Secret.lua` `WrapQuery`: two closures per call.** `capture` and a `callCaptured` helper are now module-level, and the wrapper calls `pcall(callCaptured, func, ...)`. The result table (and `Snapshot` for table results) is still allocated per call by design.
+- **utils/QuestRewards.lua:153 [carryover]**
+  - `GetWorldQuestIcon` still builds a closure per call (`pcall(function() return RewardAPI.NumRewards(questID) end)`). Call `pcall(RewardAPI.NumRewards, questID)` instead.
 
 - **`C_QuestLog.GetInfo(logIndex)` is deep-copied repeatedly per pass [carryover]**
-  - Callers: 346, 621, 635, 913, 1046, 1426, 2069, 2146, 2684.
+  - Callers now: 205, 680, 694, 988, 1153, 1553, 1580, 2327. **[new]** 1580 is `IsHiddenByTypeFilter`, which runs for every quest on each filter pass whenever a type filter is on, so the repeated copies got a bit worse.
   - Memoise by log index, cleared in `questModel.BeginPass`.
 
-- **ObjectiveTracker.lua:887-900, 2013-2015, 2231, 2271, 2652, 2769: sort comparators call wrapped APIs [carryover]**
-  - `sortByDistanceSq` / `sortByTimeLeft` call the API on every comparison (O(n log n) wrapped calls). Compute the key once per quest (decorate, sort, undecorate).
+- **ObjectiveTracker.lua:955-961, 2214-2216: world-quest comparators call wrapped APIs [carryover, narrowed]**
+  - Quest sorting is now fixed: `SortQuestList` computes each key once. `sortByDistanceSq` / `sortByTimeLeft` still call the API on every comparison for world quests. Use the same decorate-sort-undecorate approach.
 
 - **ObjectiveTracker.lua:1760: the distance ticker rebuilds the whole tracker [carryover]**
   - Each tick re-renders everything to refresh one suffix per quest. Metadata rows already have a `combatRefresh` closure that recomputes it. A ticker that only runs those would avoid the layout pass.
@@ -75,10 +80,10 @@ To measure, wrap `UpdateContent` with `debugprofilestop()` and `collectgarbage("
 - **Per-pass closure churn [carryover]**
   - New closures per pass for header toggles, `combatRefresh` handlers, `BuildQuestRenderers` (twice), `RenderFlatQuests` / `RenderByZone`, and the completion button handler (2079). Store data on the row (`btn.collapseKey`, `row.refreshKind`) and use shared handlers.
 
-- **ObjectiveTracker.lua:448-454 (`AcquireItem`): linear scan for a free row [carryover]**
+- **ObjectiveTracker.lua:488-494 (`AcquireItem`): linear scan for a free row [carryover]**
   - `ReleaseItems` frees every row each pass, so a running `nextFree` index would make acquisition O(1).
 
-- **ObjectiveTracker.lua:995-1004: completion-sound state allocates a table per objective per pass [carryover]**
+- **ObjectiveTracker.lua:1102-1111: completion-sound state allocates a table per objective per pass [carryover]**
   - Store the boolean directly, not `{ finished = ... }`.
 
 - **Achievement APIs are called twice (filter loop and render) [carryover]**
@@ -90,17 +95,21 @@ To measure, wrap `UpdateContent` with `debugprofilestop()` and `collectgarbage("
 - **config/Helpers.lua:174, 220: `BuildFontList()` runs at load [carryover]**
   - It scans every registered font even if the user never opens the font settings. Build lazily on first open (the Fonts page now exists as its own builder, so it can ask for the list when it is built).
 
+- **[new, nit] The idle-fade ticker (`FadeTick`, 20 per second) keeps running while the tracker is hidden or empty.**
+  - It is only started with the option on and does an `IsMouseOver` call per tick, so the cost is small. It could stop itself when `trackerBody` isn't shown and restart from `UpdateSettings`.
+
+- **[new, nit] The settings scroll position is written to the saved variables on every scroll event.**
+  - Cheap (a number assignment), but it could be saved on `OnHide` instead.
+
 ## Memory Leaks / Unbounded Growth
 
-- **ObjectiveTracker.lua:825-857 (`questLineCache`) [carryover]**
-  - Expired entries are never pruned, and each refresh allocates a new `{ str, expiry }`. Reuse the entry and clear on `QUEST_REMOVED`.
+- **[fixed]** `questLineCache` entries are reused (`SetQuestLineCache`) and both it and `questXPCache` are cleared by `ForgetQuestCaches` on `QUEST_REMOVED`.
 
-- **ObjectiveTracker.lua:789-796 (`questXPCache`) [carryover]**
-  - Never pruned. Clear on `QUEST_REMOVED`, where `QuestRewards.Forget` is already called.
+- **[verified] No other unbounded growth.** The new code retains nothing between passes: group-menu data on rows (`groupLabel`, `groupQuests`) is cleared in `ReleaseItems`, the sort key table is wiped after each sort, and the tickers are cancelled when their option or state turns off.
 
 - **[fixed]** `repCache` and `rewardIconCache` now live in `QuestRewards` and are cleared by `QuestRewards.Forget(questID)` on `QUEST_REMOVED`.
 
-- **ObjectiveTracker.lua:3137-3150 (`ZONE_CHANGED` pruning) [carryover]**
+- **ObjectiveTracker.lua:3347-3358 (`ZONE_CHANGED` pruning) [carryover]**
   - Allocates `trackedQuestIDs` on every zone change and only prunes `prevObjectiveState`, which is empty unless objective sounds are on. It also drops state for bonus/task quests that aren't in the watch list, which can cost a completion sound right after a subzone change.
   - Rely on `QUEST_REMOVED`, or prune against the full set `CheckCompletionSounds` checks.
 
@@ -142,10 +151,10 @@ To measure, wrap `UpdateContent` with `debugprofilestop()` and `collectgarbage("
 - **config/TrackerWidgets.lua:18 [carryover, nit]**
   - Each checkbox adds its own `OnSizeChanged` `HookScript` to the same parent page. One hook per page would do.
 
-- **tests/run.lua:592 [carryover, nit]**
+- **tests/run.lua:924 [carryover, nit]**
   - The compile list still includes the retired `utils/MapTaintGuard.lua`.
 
-- **[new, nit] `ObjectiveTracker.lua` is still 3,239 lines and at 175 of 200 locals.**
+- **[nit] `ObjectiveTracker.lua` is 3,448 lines and at 184 of 200 locals (it was 3,239 and 175 on 2026-12-05).** Roughly 11 locals of headroom are left, so the next feature should start with one of these splits.
   - Natural next splits, in order of safety:
     1. Section renderers (Traveler's Log, achievements, scenario/WQ, campaign) into `utils/` files, each taking the shared `AddLine` / state as an injected table (as `RowPreview.New` does).
     2. The completion-sound logic (`CheckCompletionSounds`, `prev*` tables) into `utils/Sounds.lua`. It is pure state plus `PlaySoundFile`, so it can be unit tested.
