@@ -1,7 +1,7 @@
 local _,addon=...
 local API=LunaUITweaksAPI
 if addon.disabledByEllesmere or not API or not API.RegisterLayoutParticipant then return end
-local preview
+local preview, arrowRegistered
 local function Enabled() return addon.db and addon.db.enabled end
 local function Save(frame)
     if InCombatLockdown() or not addon.db then return end
@@ -17,6 +17,14 @@ end
 local function SetLayoutMode(active)
     if not addon.db or InCombatLockdown() then return end
     addon.db.locked=not active
+    local arrow=addon.WaypointArrow
+    if arrow then
+        if active and not arrowRegistered and API.RegisterLayoutTarget then
+            arrowRegistered=true
+            API.RegisterLayoutTarget("Quest Arrow",arrow.GetFrame,arrow.IsEnabled,arrow.SavePosition)
+        end
+        arrow.SetLayoutActive(active)
+    end
     addon.ObjectiveTracker.UpdateSettings()
     if not active or not Enabled() then
         if preview then preview:Hide() end

@@ -31,6 +31,7 @@ Runs standalone; when the main LunaUITweaks addon is present, registers its conf
 | `config/Theme.lua`, `Dropdown.lua`, `Helpers.lua`, `TrackerWidgets.lua`, `pages/*.lua`, `TrackerPanel.lua`, `ConfigWindow.lua` | Standalone config window and the Tracker panel. `TrackerPanel.lua` builds the scroll container and calls one builder per page from `pages/` (General, Sorting, Display, Behavior, Sounds, Layout, Fonts, Colors) with a `{ tab, UpdateTracker }` context; shared widgets are in `TrackerWidgets.lua`. A new page needs a file, a TOC line in both TOCs, and an entry in `PAGES` and the `heights` table. The panel is reused as a tab when the main addon is present. |
 | `ObjectiveTracker.lua` | The tracker: rendering, section renderers, secure item buttons, native tracker suppression, events, tickers |
 | `LayoutIntegration.lua` | Optional shared Layout Mode participant. No-op without the main addon. |
+| `utils/WaypointArrow.lua` | Optional quest arrow: an addon-owned frame that points at the super-tracked quest's next waypoint (`C_QuestLog.GetNextWaypoint`) with the distance, styled from the tracker's border/background/colours/fonts. Plain frame plus a ticker that exists only while `arrowEnabled`. Joins Layout Mode as the "Quest Arrow" target (`LayoutIntegration.lua`); `/lotarrow` prints what it is working from. All Blizzard data is read through `pcall` + `Secret.CanAccessValue`; the world-axis orientation is measured from the map, not assumed. |
 | `utils/RepDebug.lua` | `/lotrep` debug dump of quest-reputation APIs |
 | `utils/MapTaintGuard.lua` | **Retired no-op stub, not in either TOC.** Do not re-add it (see below). |
 
@@ -49,6 +50,7 @@ Runs standalone; when the main LunaUITweaks addon is present, registers its conf
   - `/lot` or `/luitracker`: toggle the config window
   - `/lotnative on|off`: sets `db.debugNativeTracker`, which leaves Blizzard's tracker untouched after `/reload` (taint diagnosis)
   - `/lotrep [questID] [select]`: reputation API dump
+  - `/lotarrow`: prints the quest arrow's current target, distance and rotation
 - **Bindings (`Bindings.xml`):**
   - `CLICK LunaQuestItemButton:LeftButton`: use the item of the super-tracked quest (global `SecureActionButtonTemplate`)
   - `LUNAUITWEAKS_TOGGLE_TRACKER`: calls `LunaUITweaks_ToggleTracker()`

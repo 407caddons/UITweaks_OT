@@ -15,6 +15,7 @@ local PAGES = {
     { key = "Behavior", title = "Behavior", description = "Control visibility, automatic tracking and mouse shortcuts." },
     { key = "Sounds", title = "Sounds", description = "Choose completion sounds and the playback channel." },
     { key = "Layout", title = "Size & Position", description = "Adjust tracker dimensions, spacing and frame layer." },
+    { key = "Arrow", title = "Quest Arrow", description = "Show an arrow pointing to your super-tracked quest, with its distance." },
     { key = "Fonts", title = "Fonts", description = "Choose separate fonts and sizes for each text level." },
     { key = "Colors", title = "Colors", description = "Customize tracker text, border and background colours." },
 }
@@ -51,7 +52,7 @@ function addonTable.ConfigSetup.Tracker(panel, tab, configWindow)
         local heights = {
             General = 180, ["Sorting & Filtering"] = 790, Display = 500,
             Behavior = 590, Sounds = 370, ["Size & Position"] = 280,
-            Fonts = 270, Colors = 230,
+            ["Quest Arrow"] = 200, Fonts = 270, Colors = 230,
         }
         local page = CreateFrame("Frame", nil, content)
         page:SetPoint("TOPLEFT", 0, -sectionOffset)

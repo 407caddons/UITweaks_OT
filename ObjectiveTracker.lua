@@ -2052,6 +2052,7 @@ function addonTable.ObjectiveTracker.UpdateSettings()
     if not enabled then
         StopRuntime()
         ApplyIdleFade()
+        if addonTable.WaypointArrow then addonTable.WaypointArrow.Refresh() end
         ApplyTrackerState(true)
         UpdateQuestItemButton()
         return
@@ -2139,6 +2140,7 @@ function addonTable.ObjectiveTracker.UpdateSettings()
     end
 
     ApplyIdleFade()
+    if addonTable.WaypointArrow then addonTable.WaypointArrow.Refresh() end
     ApplyTrackerState(true)
 end
 

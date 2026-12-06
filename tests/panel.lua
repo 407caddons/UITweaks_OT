@@ -201,7 +201,7 @@ assert(ok, "panel setup failed: " .. tostring(err))
 local text = table.concat(log, "\n")
 assert(not text:find("SETUPERR", 1, true) and not text:find("HANDLERR", 1, true),
     "panel setup or a handler raised an error:\n" .. (text:match("[^\n]*ERR[^\n]*") or ""))
-local titles = { "General", "Sorting & Filtering", "Display", "Behavior", "Sounds", "Size & Position", "Fonts", "Colors" }
+local titles = { "General", "Sorting & Filtering", "Display", "Behavior", "Sounds", "Size & Position", "Quest Arrow", "Fonts", "Colors" }
 local last = 0
 for _, title in ipairs(titles) do
     local at = text:find("SetText(" .. title .. ")", last + 1, true)
@@ -211,7 +211,7 @@ end
 assert(text:find("DBSET:", 1, true), "handlers must write settings")
 assert(text:find("UpdateSettings", 1, true), "settings changes must update the tracker")
 assert(#handlers > 100, "expected the panel's controls to register their handlers")
-for _, page in ipairs({ "General", "Sorting", "Display", "Behavior", "Sounds", "Layout", "Fonts", "Colors" }) do
+for _, page in ipairs({ "General", "Sorting", "Display", "Behavior", "Sounds", "Layout", "Arrow", "Fonts", "Colors" }) do
     assert(addon.ConfigPages[page], "missing page " .. page)
 end
 -- The panel remembers its scroll position (plain number in the account DB).

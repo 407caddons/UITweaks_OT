@@ -97,6 +97,9 @@ Remember collapsed config pages and scroll position between `/lot` openings.
 
 ## New ideas (2026-12-06)
 
+### 18. Quest arrow — ✅ Done (untested in-game)
+A movable frame with an arrow pointing at the super-tracked quest's next waypoint or turn-in, plus distance. Styled from the tracker (border, background, colours, fonts), joins Layout Mode, off by default (Quest Arrow settings page). Falls back to distance only where there is no bearing (indoors, other continents, restricted data). `/lotarrow` reports its inputs for debugging.
+
 ### 14. Collapse all / expand all
 A small control (or a header right-click entry) that collapses every section and group at once.
 - **Ease:** Easy

@@ -921,9 +921,10 @@ assert(loadfile("tests/modules.lua"))(addon, function(value) combat = value end)
 assert(loadfile("tests/config.lua"))(addon, frame)
 assert(loadfile("tests/preview.lua"))(addon, secret)
 assert(loadfile("tests/rewards.lua"))(addon, function(value) combat = value end, secret)
+assert(loadfile("tests/arrow.lua"))(addon, secret)
 for _, path in ipairs({ "Core.lua", "ObjectiveTracker.lua", "utils/Secret.lua", "utils/MapTaintGuard.lua",
     "utils/Deferred.lua", "utils/QuestModel.lua", "utils/RepDebug.lua", "utils/QuestFilter.lua",
-    "utils/FilterBar.lua", "utils/QuestMenu.lua", "utils/QuestRewards.lua", "utils/RowPreview.lua", "LayoutIntegration.lua",
+    "utils/FilterBar.lua", "utils/QuestMenu.lua", "utils/QuestRewards.lua", "utils/RowPreview.lua", "utils/WaypointArrow.lua", "config/pages/Arrow.lua", "LayoutIntegration.lua",
     "config/Dropdown.lua",
     "config/Theme.lua", "config/Helpers.lua", "config/TrackerPanel.lua", "config/ConfigWindow.lua" }) do
     assert(loadfile(path))
