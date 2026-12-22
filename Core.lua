@@ -168,7 +168,13 @@ local function ApplyDefaults(db, defaults)
             db[key] = db[key] or {}
             ApplyDefaults(db[key], value)
         elseif db[key] == nil then
-            db[key] = value
+            -- Colour tables are edited in place by the pickers, so give the DB its
+            -- own copy. Sharing DEFAULTS' table would also change what Reset restores.
+            if type(value) == "table" then
+                db[key] = { r = value.r, g = value.g, b = value.b, a = value.a }
+            else
+                db[key] = value
+            end
         end
     end
 end

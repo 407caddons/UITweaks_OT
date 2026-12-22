@@ -1681,6 +1681,35 @@ end
 local nativeTrackerDriverFrames = setmetatable({}, { __mode = "k" })
 local nativeTrackerOriginalAlphas = setmetatable({}, { __mode = "k" })
 local nativeTrackerShouldBeHidden = false
+
+-- Blizzard's tracker re-shows itself and resets its own alpha on many raid
+-- events (encounters, scenario and widget updates). The visibility driver only
+-- re-hides it on its next pass, so that gap shows as a flash. While the
+-- suppression driver is registered, keep the alpha at 0 every frame. SetAlpha
+-- is a visual-only call, safe on Blizzard frames and in combat; it is written
+-- only when Blizzard has changed the value, and the frame is a plain addon
+-- frame that is shown only while the tracker is suppressed.
+local SetNativeAlphaGuard
+do
+    local guard = CreateFrame("Frame")
+    guard:Hide()
+    guard:SetScript("OnUpdate", function(self)
+        local frame = ObjectiveTrackerFrame
+        if not frame or not nativeTrackerShouldBeHidden or nativeTrackerDriverFrames[frame] ~= true
+            or (addonTable.db and addonTable.db.debugNativeTracker) then
+            self:Hide()
+            return
+        end
+        local alpha = frame:GetAlpha()
+        if Secret.CanAccessValue(alpha) and type(alpha) == "number" and alpha ~= 0 then
+            frame:SetAlpha(0)
+        end
+    end)
+    SetNativeAlphaGuard = function(active)
+        if active then guard:Show() else guard:Hide() end
+    end
+end
+
 local ApplyNativeTrackerSuppression
 ApplyNativeTrackerSuppression = function(shouldHide)
     local changed = nativeTrackerShouldBeHidden ~= (shouldHide and true or false)
@@ -1729,6 +1758,7 @@ ApplyNativeTrackerSuppression = function(shouldHide)
     if nativeTrackerShouldBeHidden then
         RegisterStateDriver(frame, "visibility", "hide")
         nativeTrackerDriverFrames[frame] = true
+        SetNativeAlphaGuard(true)
     elseif registered then
         local originalAlpha = nativeTrackerOriginalAlphas[frame]
         if originalAlpha ~= nil then frame:SetAlpha(originalAlpha) end
@@ -1738,6 +1768,7 @@ ApplyNativeTrackerSuppression = function(shouldHide)
         RegisterStateDriver(frame, "visibility", "show")
         UnregisterStateDriver(frame, "visibility")
         nativeTrackerDriverFrames[frame] = nil
+        SetNativeAlphaGuard(false)
     end
 end
 -- ============================================================

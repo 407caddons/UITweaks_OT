@@ -3,7 +3,7 @@
 local addon, secret = ...
 
 local names = { "CreateFrame", "CreateVector2D", "C_Map", "C_QuestLog", "C_SuperTrack", "C_Timer", "GetPlayerFacing",
-    "UIParent", "SlashCmdList" }
+    "UIParent", "SlashCmdList", "GetTime" }
 local saved = {}
 for _, name in ipairs(names) do saved[name] = _G[name] end
 local savedSlash = SLASH_LUNAARROW1
@@ -58,6 +58,8 @@ C_QuestLog = {
 C_SuperTrack = { GetSuperTrackedQuestID = function() return superTracked end }
 GetPlayerFacing = function() return facing end
 local tickers = {}
+local clock = 0
+GetTime = function() return clock end
 C_Timer = { NewTicker = function(_, fn) local t = { fn = fn }; function t:Cancel() self.cancelled = true end
     tickers[#tickers + 1] = t; return t end }
 
@@ -72,7 +74,9 @@ assert(Arrow and Arrow.Refresh and Arrow.SavePosition and Arrow.GetFrame and Arr
 
 local function arrowFrame() for _, f in ipairs(frames) do if f.name == "LunaObjectiveTrackerArrow" then return f end end end
 local function near(a, b) return math.abs(a - b) < 1e-6 end
-local function tick() tickers[#tickers].fn() end
+local function live() for i = #tickers, 1, -1 do if not tickers[i].cancelled then return tickers[i] end end end
+-- Each tick is 2s apart, so the arrow's one-second target cache always expires.
+local function tick() clock = clock + 2; live().fn() end
 local function rotationOf(f) for _, child in ipairs(frames) do if child.kind == "Texture" and rawget(child, "rotation") then return child.rotation end end end
 local function textOf() for i = #frames, 1, -1 do if frames[i].kind == "FontString" and rawget(frames[i], "text") then return frames[i].text end end end
 
@@ -168,11 +172,38 @@ Arrow.Refresh()
 assert(textOf() == "" or textOf() == nil, "distance can be turned off")
 db.arrowShowDistance = true
 
+-- The target is looked up about once a second, not on every tick.
+local lookups = 0
+local countedNext = C_QuestLog.GetNextWaypoint
+C_QuestLog.GetNextWaypoint = function(...) lookups = lookups + 1; return countedNext(...) end
+Arrow.Refresh()
+local base = lookups
+for _ = 1, 5 do clock = clock + 0.05; live().fn() end
+assert(lookups == base, "ticks inside the cache window reuse the target (" .. (lookups - base) .. " lookups)")
+clock = clock + 1.1; live().fn()
+assert(lookups == base + 1, "the target is refreshed after a second")
+C_QuestLog.GetNextWaypoint = countedNext
+
+-- Hidden (no quest) slows the ticker; a quest speeds it up again.
+superTracked = nil
+tick(); assert(not f.shown and live() ~= nil)
+local idleTicker = live()
+superTracked = 77
+tick(); assert(f.shown and live() ~= idleTicker, "a visible arrow runs on the fast ticker")
+
+-- Hidden in raids and M+ like the tracker.
+db.hideInRaid = true
+IsInInstance = function() return true, "raid" end
+tick(); assert(not f.shown, "hide in raid is respected")
+db.hideInRaid = false
+IsInInstance = nil
+tick(); assert(f.shown)
+
 -- Turning the setting off stops the ticker and hides the frame.
-local live = tickers[#tickers]
+local running = live()
 db.arrowEnabled = false
 Arrow.Refresh()
-assert(live.cancelled and not f.shown, "disabling cancels the ticker")
+assert(running.cancelled and not f.shown, "disabling cancels the ticker")
 
 -- The diagnostics slash command works and reports what it is using.
 assert(SlashCmdList["LUNAARROW"], "/lotarrow is registered")
@@ -180,5 +211,6 @@ assert(Arrow.Describe():find("quest 77", 1, true))
 
 print("PASS: waypoint arrow bearing, styling, layout/drag modes, secret and missing data, ticker lifecycle")
 
+IsInInstance = nil
 for _, name in ipairs(names) do _G[name] = saved[name] end
 SLASH_LUNAARROW1 = savedSlash

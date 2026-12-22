@@ -16,11 +16,15 @@ addonTable.WaypointArrow = Arrow
 
 -- A flat, white arrowhead (media/arrow.tga) tinted from the tracker colours.
 local TEXTURE = "Interface\\AddOns\\" .. tostring(addonName) .. "\\media\\arrow.tga"
-local TICK = 0.05
+local TICK = 0.05          -- while there is something to point at
+local IDLE_TICK = 0.5       -- while hidden (no quest, hidden in combat/instance)
+local TARGET_TTL = 1.0      -- seconds before the quest's target is looked up again
+local RETRY_TTL = 30        -- seconds before a failed axis measurement is retried
+local now = GetTime or function() return 0 end
 local atan2 = math.atan2 or math.atan
 local useMetric = not (GetLocale() == "enUS" or GetLocale() == "enGB")
 
-local frame, arrowTex, distText, ticker
+local frame, arrowTex, distText, ticker, tickerInterval
 local layoutActive = false
 local lastRotation, lastText, lastWidth
 
@@ -49,28 +53,29 @@ end
 -- World coordinates do not line up with the map's east/south axes in an
 -- obvious way, so measure them: step east and south on the map and see how the
 -- world position moves. Cached per map (false when the map has no world position).
-local basisCache = {}
+local basisCache, basisFailed = {}, {}
 local function Basis(mapID)
     local cached = basisCache[mapID]
-    if cached ~= nil then return cached or nil end
+    if cached then return cached end
+    -- A failed measurement is retried after RETRY_TTL, so one bad moment
+    -- (a loading screen) doesn't hide the bearing on this map until /reload.
+    local failedAt = basisFailed[mapID]
+    if failedAt and now() - failedAt < RETRY_TTL then return nil end
     local i0, x0, y0 = WorldPos(mapID, 0.5, 0.5)
     local i1, x1, y1 = WorldPos(mapID, 0.6, 0.5)
     local i2, x2, y2 = WorldPos(mapID, 0.5, 0.6)
     if not (i0 and i1 and i2) then
-        -- Only cache a definite "no" once the API exists, so a loading screen can retry.
-        if C_Map and C_Map.GetWorldPosFromMapPos then basisCache[mapID] = false end
+        if C_Map and C_Map.GetWorldPosFromMapPos then basisFailed[mapID] = now() end
         return nil
     end
     local ex, ey, sx, sy = x1 - x0, y1 - y0, x2 - x0, y2 - y0
     local el, sl = math.sqrt(ex * ex + ey * ey), math.sqrt(sx * sx + sy * sy)
-    if el == 0 or sl == 0 then basisCache[mapID] = false; return nil end
+    if el == 0 or sl == 0 then basisFailed[mapID] = now(); return nil end
     local basis = { ex / el, ey / el, sx / sl, sy / sl }
     basisCache[mapID] = basis
     return basis
 end
 
--- Returns rotation (radians, counter-clockwise from "ahead", ready for
--- SetRotation) and the distance in yards. Either may be nil.
 local lastReason = ""
 
 -- Where is this quest? Tries the travel waypoint first, then the quest's own
@@ -119,6 +124,22 @@ local function FindTarget(questID, playerMap)
         end
     end
 end
+
+-- The quest's target moves rarely, so look it up about once a second (or when
+-- the quest or the player's map changes) instead of on every tick. The lookup
+-- can build a map-wide quest list, which is the expensive part.
+local target = {}
+local function GetTarget(questID, playerMap)
+    local t = now()
+    if target.questID ~= questID or target.playerMap ~= playerMap or t - (target.at or 0) >= TARGET_TTL then
+        target.questID, target.playerMap, target.at = questID, playerMap, t
+        target.mapID, target.x, target.y, target.source = FindTarget(questID, playerMap)
+    end
+    return target.mapID, target.x, target.y, target.source
+end
+
+-- Returns rotation (radians, counter-clockwise from "ahead", ready for
+-- SetRotation) and the distance in yards. Either may be nil.
 local function ComputeDirection(questID)
     local rotation, yards
     lastReason = ""
@@ -135,7 +156,7 @@ local function ComputeDirection(questID)
     local okMap, playerMap = pcall(C_Map.GetBestMapForUnit, "player")
     playerMap = okMap and Num(playerMap)
     if not playerMap then lastReason = "no map for the player"; return nil, yards end
-    local wMap, wx, wy, source = FindTarget(questID, playerMap)
+    local wMap, wx, wy, source = GetTarget(questID, playerMap)
     if not wMap then lastReason = "no waypoint or map marker found for this quest"; return nil, yards end
     local okPos, pvec = pcall(C_Map.GetPlayerMapPosition, playerMap, "player")
     local px, py
@@ -273,6 +294,26 @@ local function WantedQuest()
     if questID and questID > 0 then return questID end
 end
 
+-- The same hide rules as the tracker (M+, raid), besides "hide in combat".
+local function HiddenByInstance(db)
+    if db.hideInMPlus and C_ChallengeMode and C_ChallengeMode.IsChallengeModeActive then
+        local ok, active = pcall(C_ChallengeMode.IsChallengeModeActive)
+        if ok and Secret.CanAccessValue(active) and active then return true end
+    end
+    if db.hideInRaid and IsInInstance then
+        local ok, _, instanceType = pcall(IsInInstance)
+        if ok and Secret.CanAccessValue(instanceType) and instanceType == "raid" then return true end
+    end
+    return false
+end
+
+local function SetTickRate(interval)
+    if not ticker or tickerInterval == interval then return end
+    ticker:Cancel()
+    tickerInterval = interval
+    ticker = C_Timer.NewTicker(interval, function() Arrow.Tick() end)
+end
+
 local function Update()
     local db = addonTable.db
     if not db or not frame then return end
@@ -284,12 +325,15 @@ local function Update()
         -- Positioning mode: always visible, pointing up with a sample distance.
         rotation, yards = 0, 250
     else
-        if db.hideInCombat and InCombatLockdown() then frame:Hide(); return end
+        if (db.hideInCombat and InCombatLockdown()) or HiddenByInstance(db) then
+            frame:Hide(); SetTickRate(IDLE_TICK); return
+        end
         local questID = WantedQuest()
-        if not questID then frame:Hide(); return end
+        if not questID then frame:Hide(); SetTickRate(IDLE_TICK); return end
         rotation, yards = ComputeDirection(questID)
-        if not rotation and not yards then frame:Hide(); return end
+        if not rotation and not yards then frame:Hide(); SetTickRate(IDLE_TICK); return end
     end
+    SetTickRate(TICK)
 
     if rotation then
         arrowTex:Show()
@@ -310,8 +354,10 @@ local function Update()
     if not frame:IsShown() then frame:Show() end
 end
 
+function Arrow.Tick() Update() end
+
 local function Stop()
-    if ticker then ticker:Cancel(); ticker = nil end
+    if ticker then ticker:Cancel(); ticker = nil; tickerInterval = nil end
 end
 
 -- Applies settings: creates the frame on first use, starts or stops the
@@ -329,7 +375,12 @@ function Arrow.Refresh()
     lastText, lastRotation, lastWidth = nil, nil, nil
     local movable = not db.locked and not layoutActive
     frame:EnableMouse(movable)
-    if not ticker then ticker = C_Timer.NewTicker(TICK, Update) end
+    if not ticker then
+        tickerInterval = TICK
+        ticker = C_Timer.NewTicker(TICK, function() Arrow.Tick() end)
+    end
+    -- Re-measure everything after a settings change.
+    target.at = nil
     Update()
 end
 

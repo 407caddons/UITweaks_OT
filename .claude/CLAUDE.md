@@ -6,7 +6,7 @@ Runs standalone; when the main LunaUITweaks addon is present, registers its conf
 ## Target Environment
 
 - **Two TOCs, one source tree:**
-  - `LunaUITweaks_ObjectiveTracker.toc`: Retail, `## Interface: 120105`
+  - `LunaUITweaks_ObjectiveTracker.toc`: Retail, `## Interface: 120107`
   - `LunaUITweaks_ObjectiveTracker_Camelot.toc`: WoW Forever build, `## Interface: 16001`
   - The file lists in both TOCs must stay identical. Version bumps and new files go in **both**.
 - `.codex/link-addons.sh` symlinks this folder into another install (e.g. `_forever_`) so both clients share the same source. WTF settings stay separate.
@@ -104,6 +104,7 @@ WoW's secure execution model taints addon code that touches Blizzard's protected
 Blizzard's `ObjectiveTrackerFrame` is hidden without touching its children, pins or methods (`ApplyNativeTrackerSuppression` in `ObjectiveTracker.lua`):
 - **Hide:** save the original alpha in a weak-keyed side table (only if it is readable), `SetAlpha(0)` to cover Blizzard's own `Show()` calls between driver ticks, then `RegisterStateDriver(frame, "visibility", "hide")`.
 - **Restore:** restore the alpha, then `RegisterStateDriver(frame, "visibility", "show")` followed by `UnregisterStateDriver(frame, "visibility")`. This clears statehidden and hands visibility back to Blizzard. Never call its `Show()` or layout from Lua.
+- **Alpha guard:** while the driver is registered, a small addon-owned frame's `OnUpdate` re-asserts `SetAlpha(0)` only if Blizzard has changed the alpha (stops brief flashes in raids). It is hidden when suppression is off.
 - **In combat:** queue the change on the Deferred queue (`"native-visibility"`). Do not repeat Blizzard-frame writes from combat progress events.
 - `db.debugNativeTracker` (`/lotnative on`) bypasses suppression entirely. Use it to check whether a taint error comes from this code.
 

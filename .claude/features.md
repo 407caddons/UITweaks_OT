@@ -1,7 +1,9 @@
 # Feature Suggestions — LunaUITweaks_ObjectiveTracker
-_Date: 2026-12-06_ (updated from 2026-12-05)
+_Date: 2026-12-07_ (updated from 2026-12-06)
 
-**Status:** items marked **✅ Done** shipped in v1.6.0 (tooltip preview, quest menu, per-character state, progress bars, reward icons, filter chips) or v1.7.0 (idle fade, sort modes and type filters, bonus-objective bars, group header menu, keybinds, quest menu extras, scroll memory). v1.6.1, v1.6.2 and v1.7.1 had no new features. Still open: #2, #10-13, and the new ideas under "New ideas (2026-12-06)".
+**Status:** open ideas come first, completed ones are collected at the end under "Done". Shipped so far: v1.6.0 (tooltip preview, quest menu, per-character state, progress bars, reward icons, filter chips), v1.7.0 (idle fade, sort modes and type filters, bonus-objective bars, group header menu, keybinds, quest menu extras, scroll memory) and v1.8.0 (quest arrow). v1.6.1, v1.6.2, v1.7.1 and v1.7.2 had no new features.
+
+Open: #2, #10-17 and the new ideas #19-22.
 
 Ease scale:
 - **Easy**: 1-2h, mostly config/UI
@@ -12,15 +14,17 @@ Already shipped, so not suggested again:
 - search box and the All / Here / Completed / Low level chips
 - campaign/zone grouping
 - favorites (Alt+click, per character)
-- right-click quest menu
+- right-click quest menu and group header menu
 - rep, XP, distance and level suffixes
 - reward icons for quests and WQs, WQ timers
 - hover preview tooltip
-- progress bars on all objectives with a height setting
+- progress bars on all objectives with a height setting, and on bonus objectives
 - auto-track and super-track restore
 - Traveler's Log, scenarios, achievements
 - completion sounds and muting Blizzard's
 - hide in combat / M+ / raid
+- idle fade, sort modes, type filters, keybinds
+- quest arrow
 - shared Layout Mode
 
 All ideas follow `CLAUDE.md`:
@@ -31,74 +35,12 @@ All ideas follow `CLAUDE.md`:
 
 ---
 
-## High Value
-
-### 1. Map-contact toggles ("Left-click opens quest details", "Show on map") — ✅ Done
-Settings to turn off the two actions that call into the world map's quest panel (`QuestMapFrame_OpenToQuestDetails`, `C_Map.OpenWorldMap`).
-- **Ease:** Easy
-- **Why:** these are the only real contact points this addon has with the map. Map-pin addons (OpenMap, RXPGuides, HereBeDragons-based pins) cause `SetPassThroughButtons` blocked-action errors that sometimes name this addon. A player can switch the toggles off to rule the addon out in one step.
-- **Notes:**
-  - When the left-click is off, make left-click super-track (or do nothing) rather than opening Blizzard panels.
-  - Add to the Behavior page, in both TOCs' defaults (`Core.lua` `DEFAULTS`). Keep the default **on** so nothing changes.
-  - Pair with a short FAQ entry on the CurseForge page about reading `Logs/taint.log` and using `/lotnative on`.
-- **Done:** the left-click toggle already existed ("Click: Open Quest Log"). Added "Quest Menu: Show on Map Entry" (Behavior settings, on by default). With both off, the addon never calls into Blizzard's map or quest panel.
+## Open: Quality of Life
 
 ### 2. "Ready to Turn In" group
 Show complete quests in a group pinned at the top of the Quests section. The "Completed" chip already filters for them, but a permanent group keeps them visible without filtering.
 - **Ease:** Easy-Medium
 - **Notes:** `C_QuestLog.IsComplete` is already called by every renderer. It fits the `displayedIDs` "first section owns it" model, like Favorites.
-
-### 3. Bonus objective / task progress bars — ✅ Done
-Show the percentage bar for bonus objectives and "fill the bar" WQs (`C_TaskQuest.GetQuestProgressBarInfo`).
-- **Ease:** Easy-Medium
-- **Notes:** the value can be secret in combat. Keep the last readable value (the `QuestModel` pattern) and pass it straight to `SetValue`. Feature-detect on Forever.
-- **Done:** "Progress Bars on Bonus Objectives" (Display settings, on by default). Any objective of type `progressbar` (bonus objectives, fill-the-bar world quests) shows a bar from `C_TaskQuest.GetQuestProgressBarInfo`, falling back to the "NN%" in the objective text if the value is unreadable. It works without "Progress Bars on All Objectives" and keeps updating in combat.
-
-### 4. Quest type filters and more sort modes — ✅ Done
-- Toggles to hide dailies/weeklies, account/warband quests or trivial quests. Implement in `QuestPassesFilter` so search, chips and counts stay consistent.
-- Sort by level, name or quest-log order, as a `questSortBy` dropdown (migrate the old `sortQuestsByDistance` key).
-- **Ease:** Easy each
-- **Notes:** with the settings panel now split into pages, each is a small edit to `config/pages/Sorting.lua` (and `Display.lua`).
-- **Done:** (Sorting & Filtering settings)
-  - "Sort Quests" dropdown replaces the distance checkbox: Watch Order, By Distance, By Level, By Name, Quest Log Order. An old "Sort Quests by Distance" setting migrates to By Distance. Each quest's sort key is read once per sort, not per comparison.
-  - "Hide Quest Types": Daily / Weekly / Repeatable, Trivial (Low Level), Account / Warband. They apply to search, chips and chip counts. The account toggle does nothing on clients without `C_QuestLog.IsAccountQuest`.
-
-## Quality of Life
-
-### 5. Keybind: super-track the nearest or next quest — ✅ Done
-Two bindings: "Super-track nearest quest" and "Super-track next tracked quest".
-- **Ease:** Easy
-- **Notes:** `C_SuperTrack.SetSuperTrackedQuestID` is C-side, so it's safe. Add both to `Bindings.xml` and the binding names in `Core.lua`. Do it after the sort-key decorate fix (codereview.md) so the nearest-quest lookup is cheap.
-- **Done:** two bindings under "Luna's Objective Tracker": "Super-Track Nearest Quest" and "Super-Track Next Tracked Quest" (watch order, wraps). Out of combat only. Quests without a known distance are skipped.
-
-### 6. "Track all in this zone" and "Untrack completed" — ✅ Done
-Small buttons on zone group headers.
-- **Ease:** Easy
-- **Notes:** `C_QuestLog.AddQuestWatch` / `RemoveQuestWatch`, out of combat only. Works well with "show untracked quests".
-- **Done:** right-click a zone or campaign group header for a menu: Track all, Untrack completed, Untrack all (second click to confirm), each with a count. It uses the addon-owned quest menu, so no new buttons or frames were needed, and it only calls the C-side watch APIs, out of combat.
-
-### 7. Mouse-over fade — ✅ Done
-Fade the tracker to a configurable opacity when not moused over and out of combat.
-- **Ease:** Easy
-- **Notes:** apply alpha to `trackerBody` (a plain addon frame), not `trackerFrame`, whose alpha is used by the combat state machine. Use `OnEnter`/`OnLeave` on `trackerBody` plus a short timer, not `OnUpdate`.
-- **Done:** Behavior settings: "Fade When Idle (locked, out of combat)" and an "Idle Opacity" slider (5-90%, default 35%). The tracker eases to that opacity 0.6s after the mouse leaves, and returns when hovered. It never fades while unlocked, and by default not in combat ("Full Opacity in Combat" can be turned off to stay faded). Only `trackerBody`'s alpha changes. A small ticker runs only while the option is on, and polls `IsMouseOver` because child rows steal `OnLeave` from the parent. The quest-item buttons beside the tracker don't fade.
-
-### 8. Quest menu additions — ✅ Done
-Add "Copy quest name" / "Open on Wowhead-style link in chat" (link goes to the chat box via `ChatEdit_InsertLink`, out of combat) and "Untrack all in this group" to the right-click menu.
-- **Ease:** Easy
-- **Notes:** `utils/QuestMenu.lua` is data-driven (entries table), so each is a few lines. Never use `SetHyperlink`.
-- **Done:** "Link in chat" in the quest menu (same chat-box path as Shift+click). "Untrack all in this group" is in the group header menu above. "Copy quest name" was left out because there is no safe clipboard API.
-
-### 9. Remember the settings scroll position — ✅ Done
-Remember collapsed config pages and scroll position between `/lot` openings.
-- **Ease:** Easy
-- **Notes:** the panel now builds each page from `PAGES`, so a saved last-open page key in the char DB is trivial.
-- **Done:** the settings panel is one long scrolling page, so it remembers the scroll offset (`configScroll`) and returns to it when reopened.
-
-## New ideas (2026-12-06)
-
-### 18. Quest arrow — ✅ Done (untested in-game)
-A movable frame with an arrow pointing at the super-tracked quest's next waypoint or turn-in, plus distance. Styled from the tracker (border, background, colours, fonts), joins Layout Mode, off by default (Quest Arrow settings page). Falls back to distance only where there is no bearing (indoors, other continents, restricted data). `/lotarrow` reports its inputs for debugging.
 
 ### 14. Collapse all / expand all
 A small control (or a header right-click entry) that collapses every section and group at once.
@@ -113,14 +55,36 @@ Show `Quests (12/35)` (tracked or in the log, against the 35-quest cap). `C_Ques
 ### 16. Hide in more instance types
 "Hide in combat / M+ / raid" exists. Add arenas, battlegrounds and delves as independent toggles.
 - **Ease:** Easy
-- **Notes:** `IsInInstance()` instance types; extend the existing `[combat] hide; show` driver logic without stacking manual `Hide()` calls (see CLAUDE.md).
+- **Notes:** `IsInInstance()` instance types; extend the existing `[combat] hide; show` driver logic without stacking manual `Hide()` calls (see CLAUDE.md). The quest arrow only follows "hide in combat" today (codereview.md), so it should read the same toggles.
 
 ### 17. Text outline / shadow per font level
 An Outline option (None / Outline / Thick) next to each font on the Fonts page, for readability over bright backgrounds.
 - **Ease:** Easy
-- **Notes:** the font flags argument of `SetFont` is already passed in one place per level. The two-column Fonts page has room for a small dropdown beside each size slider.
+- **Notes:** the font flags argument of `SetFont` is already passed in one place per level. The two-column Fonts page has room for a small dropdown beside each size slider. The arrow's distance text already takes `""` flags, so it could share the `detailFont` outline.
 
-## Bigger Additions
+## Open: new ideas (2026-12-07), mostly arrow follow-ups
+
+### 19. Arrow polish: hide on arrival and fade when close
+Hide the arrow (or fade it) when you are within a set distance (say 15 yards) of the target, and optionally pulse when you arrive.
+- **Ease:** Easy
+- **Notes:** `yards` is already computed in `Update`. Add an "Arrival distance" slider on the Quest Arrow page; keep the frame logic in `WaypointArrow.lua`.
+
+### 20. Arrow: click to cycle or open the quest
+Left-click the arrow to super-track the next tracked quest (reuse `LunaUITweaks_SuperTrackNext`), right-click for the quest menu.
+- **Ease:** Easy-Medium
+- **Notes:** it needs mouse enabled while locked, so it changes the "click-through when locked" behaviour; make it an option. Out of combat only, using only C-side super-track calls.
+
+### 21. Arrow: show the quest name or step text
+An optional second line under the distance with the quest title (or its current objective), using the tracker's fonts.
+- **Ease:** Easy
+- **Notes:** `C_QuestLog.GetTitleForQuestID` through the `QuestModel` facades. Keep the last readable value if it comes back secret.
+
+### 22. Arrow: point at a user waypoint and other targets
+Also point at the map's user waypoint (`C_Map.GetUserWaypoint`) or a tracked POI when nothing is super-tracked.
+- **Ease:** Medium
+- **Notes:** the direction maths is generic in map position, so only `FindTarget` changes. Retail only; feature-detect each API.
+
+## Open: Bigger Additions
 
 ### 10. Mythic+ run panel
 Key level, affixes, time against the +2/+3 thresholds, death count / time penalty and enemy forces under the scenario timer, when "hide in M+" is off.
@@ -142,7 +106,49 @@ Named profiles with a copyable settings string.
 - **Ease:** Medium
 - **Notes:** settings are a flat table, so a simple serializer is enough. The per-character DB (shipped) already separates character state from settings. "Reset to Defaults" becomes "reset profile".
 
+## Other open work (not features)
+
+- A CurseForge FAQ entry about reading `Logs/taint.log` and using `/lotnative on` (pairs with #1 below).
+- In-game checks of the quest arrow: the flat texture (full client restart), the Forever client, and `Logs/taint.log` after a `/reload`.
+
 ---
+
+# Done (kept as a record)
+
+### 18. Quest arrow — ✅ Done in v1.8.0 (user-tested on Retail, flat texture not yet seen in-game)
+A movable frame with an arrow pointing at the super-tracked quest's next waypoint or turn-in, plus distance. Styled from the tracker (border, background, colours, fonts), joins Layout Mode, off by default (Quest Arrow settings page).
+- Falls back to distance only where there is no bearing (indoors, other continents, restricted data).
+- Target lookup tries `GetNextWaypoint`, then `GetNextWaypointForMap`, then the quest's marker on the player's map, its quest map and parent maps. This was needed because the user's client returned no waypoint.
+- `/lotarrow` reports its inputs for debugging.
+
+### 1. Map-contact toggles ("Left-click opens quest details", "Show on map") — ✅ Done
+Settings to turn off the two actions that call into the world map's quest panel (`QuestMapFrame_OpenToQuestDetails`, `C_Map.OpenWorldMap`).
+- **Ease:** Easy
+- **Why:** these are the only real contact points this addon has with the map. Map-pin addons (OpenMap, RXPGuides, HereBeDragons-based pins) cause `SetPassThroughButtons` blocked-action errors that sometimes name this addon. A player can switch the toggles off to rule the addon out in one step.
+- **Done:** the left-click toggle already existed ("Click: Open Quest Log"). Added "Quest Menu: Show on Map Entry" (Behavior settings, on by default). With both off, the addon never calls into Blizzard's map or quest panel.
+
+### 3. Bonus objective / task progress bars — ✅ Done
+Show the percentage bar for bonus objectives and "fill the bar" WQs (`C_TaskQuest.GetQuestProgressBarInfo`).
+- **Done:** "Progress Bars on Bonus Objectives" (Display settings, on by default). Any objective of type `progressbar` shows a bar from `C_TaskQuest.GetQuestProgressBarInfo`, falling back to the "NN%" in the objective text if the value is unreadable. It works without "Progress Bars on All Objectives" and keeps updating in combat.
+
+### 4. Quest type filters and more sort modes — ✅ Done
+- "Sort Quests" dropdown replaces the distance checkbox: Watch Order, By Distance, By Level, By Name, Quest Log Order. An old "Sort Quests by Distance" setting migrates to By Distance. Each quest's sort key is read once per sort, not per comparison.
+- "Hide Quest Types": Daily / Weekly / Repeatable, Trivial (Low Level), Account / Warband. They apply to search, chips and chip counts. The account toggle does nothing on clients without `C_QuestLog.IsAccountQuest`.
+
+### 5. Keybind: super-track the nearest or next quest — ✅ Done
+Two bindings under "Luna's Objective Tracker": "Super-Track Nearest Quest" and "Super-Track Next Tracked Quest" (watch order, wraps). Out of combat only. Quests without a known distance are skipped.
+
+### 6. "Track all in this zone" and "Untrack completed" — ✅ Done
+Right-click a zone or campaign group header for a menu: Track all, Untrack completed, Untrack all (second click to confirm), each with a count. It uses the addon-owned quest menu and only calls the C-side watch APIs, out of combat.
+
+### 7. Mouse-over fade — ✅ Done
+Behavior settings: "Fade When Idle (locked, out of combat)" and an "Idle Opacity" slider (5-90%, default 35%). Only `trackerBody`'s alpha changes. A small ticker runs only while the option is on, and polls `IsMouseOver` because child rows steal `OnLeave` from the parent. It never fades while unlocked, and by default not in combat ("Full Opacity in Combat" can be turned off to stay faded). The quest-item buttons beside the tracker don't fade.
+
+### 8. Quest menu additions — ✅ Done
+"Link in chat" in the quest menu (same chat-box path as Shift+click). "Untrack all in this group" is in the group header menu. "Copy quest name" was left out because there is no safe clipboard API.
+
+### 9. Remember the settings scroll position — ✅ Done
+The settings panel is one long scrolling page, so it remembers the scroll offset (`configScroll`) and returns to it when reopened.
 
 ## Shipped in v1.6.0 (kept for reference)
 
