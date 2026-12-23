@@ -23,14 +23,14 @@ Runs standalone; when the main LunaUITweaks addon is present, registers its conf
 | `Core.lua` | Ellesmere stand-down check, defaults, `ApplyDefaults`, `SafeAfter`, binding names, `ADDON_LOADED` → `addonTable.db`, config-panel registration with the main addon |
 | `utils/Deferred.lua` | Keyed, coalescing work queue that waits out combat lockdown |
 | `utils/QuestModel.lua` | Per-pass cached quest objectives. Keeps the last readable values. |
-| `utils/QuestFilter.lua` | Search terms and filter-mode logic (pure, no frames). Modes are whitelisted: `all`, `here`, `done`, `low`. |
-| `utils/FilterBar.lua` | Search box and the All / Here / Completed / Low level chips above the list (addon-owned frames) |
+| `utils/QuestFilter.lua` | Search terms and filter-mode logic (pure, no frames). Modes are whitelisted: `all`, `here`, `done`, `low`, `instance`. |
+| `utils/FilterBar.lua` | Search box and the All / Here / Completed / Low level / Dungeon/Raid chips above the list (addon-owned frames) |
 | `utils/QuestMenu.lua` | Addon-owned right-click quest menu (no Blizzard menu/dropdown/StaticPopup APIs). Opens at the cursor out of combat; destructive entries need a second click. |
 | `utils/QuestRewards.lua` | Quest reward readers with their own caches: reputation text, reward icons for regular quests, world-quest reward icon, and `WithSelectedQuest`. Pure data, no frames. |
 | `utils/RowPreview.lua` | Hover tooltip for tracker rows (`RowPreview.New(getObjectives)` returns `Show`/`Hide`), drawn into the addon-owned `LunaObjectiveTrackerPreviewTooltip`. |
 | `config/Theme.lua`, `Dropdown.lua`, `Helpers.lua`, `TrackerWidgets.lua`, `pages/*.lua`, `TrackerPanel.lua`, `ConfigWindow.lua` | Standalone config window and the Tracker panel. `TrackerPanel.lua` builds the scroll container and calls one builder per page from `pages/` (General, Sorting, Display, Behavior, Sounds, Layout, Fonts, Colors) with a `{ tab, UpdateTracker }` context; shared widgets are in `TrackerWidgets.lua`. A new page needs a file, a TOC line in both TOCs, and an entry in `PAGES` and the `heights` table. The panel is reused as a tab when the main addon is present. |
 | `ObjectiveTracker.lua` | The tracker: rendering, section renderers, secure item buttons, native tracker suppression, events, tickers |
-| `LayoutIntegration.lua` | Optional shared Layout Mode participant. No-op without the main addon. |
+| `LayoutIntegration.lua` | Optional shared Layout Mode participant. No-op without the main addon. Its preview has its own resize grip, above the main addon's drag overlay (`TOOLTIP` strata, level 100). The grip on the tracker itself shows only while unlocked and not in Layout Mode. Both save through `ObjectiveTracker.CommitResize`, which stores size **and** position (sizing re-anchors the frame). |
 | `utils/WaypointArrow.lua` | Optional quest arrow: an addon-owned frame that points at the super-tracked quest's next waypoint (`C_QuestLog.GetNextWaypoint`) with the distance, styled from the tracker's border/background/colours/fonts. Plain frame plus a ticker that exists only while `arrowEnabled`. Joins Layout Mode as the "Quest Arrow" target (`LayoutIntegration.lua`); `/lotarrow` prints what it is working from. All Blizzard data is read through `pcall` + `Secret.CanAccessValue`; the world-axis orientation is measured from the map, not assumed. |
 | `utils/RepDebug.lua` | `/lotrep` debug dump of quest-reputation APIs |
 | `utils/MapTaintGuard.lua` | **Retired no-op stub, not in either TOC.** Do not re-add it (see below). |

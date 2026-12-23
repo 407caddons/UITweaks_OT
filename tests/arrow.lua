@@ -3,7 +3,7 @@
 local addon, secret = ...
 
 local names = { "CreateFrame", "CreateVector2D", "C_Map", "C_QuestLog", "C_SuperTrack", "C_Timer", "GetPlayerFacing",
-    "UIParent", "SlashCmdList", "GetTime" }
+    "UIParent", "SlashCmdList", "GetTime", "InCombatLockdown" }
 local saved = {}
 for _, name in ipairs(names) do saved[name] = _G[name] end
 local savedSlash = SLASH_LUNAARROW1

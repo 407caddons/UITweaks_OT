@@ -1,5 +1,5 @@
 -- Always-visible search box and a row of filter chips (All, Here, Completed,
--- Low level) shown above the tracker list. The chip row scrolls horizontally
+-- Low level, Dungeon/Raid) shown above the tracker list. The chip row scrolls horizontally
 -- when the tracker is too narrow to fit it. Addon-owned frames only; the tracker supplies the data through
 -- FilterBar.Update and is told about changes through the onChange callback.
 local _, addonTable = ...
@@ -161,12 +161,13 @@ function FilterBar.Create(parent, anchor, callback)
     return bar
 end
 
--- data = { all = n, here = n, done = n, low = n, hereName = "Zone" }
+-- data = { all = n, here = n, done = n, low = n, instance = n, hereName = "Zone" }
 local entries = {
     { key = "all", label = "All", tip = "Show every tracked quest" },
     { key = "here", label = "Here", tip = "Only quests in your current zone" },
     { key = "done", label = "Completed", tip = "Only completed quests, ready to turn in" },
     { key = "low", label = "Low level", tip = "Only low-level (grey) quests" },
+    { key = "instance", label = "Dungeon/Raid", tip = "Only dungeon and raid quests" },
 }
 
 function FilterBar.Update(data)

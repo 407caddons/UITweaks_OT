@@ -2,9 +2,10 @@
 -- The search box is AND-based: every whitespace separated term must appear
 -- somewhere in the quest's zone, title or objective text (case-insensitive).
 -- The filter mode is one of the chips: "all", "here" (the player's current
--- zone), "done" (complete, ready to turn in) or "low" (grey/trivial level).
+-- zone), "done" (complete, ready to turn in), "low" (grey/trivial level) or
+-- "instance" (dungeon and raid quests).
 -- It is saved per character; the search text is session-only. The tracker
--- applies the "done" and "low" status checks; this module only matches zones.
+-- applies the last three checks itself; this module only matches zones.
 local _, addonTable = ...
 if addonTable.disabledByEllesmere then return end
 
@@ -47,7 +48,7 @@ function Filter.Matches(parts)
     return true
 end
 
-local MODES = { all = true, here = true, done = true, low = true }
+local MODES = { all = true, here = true, done = true, low = true, instance = true }
 
 -- Anything else (e.g. a zone name saved by an older version, when zone chips
 -- existed) falls back to "all" so no filter can be left without a chip.

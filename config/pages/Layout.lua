@@ -19,7 +19,9 @@ addonTable.ConfigPages.Layout = function(panel, ctx)
     _G[widthSlider:GetName() .. 'Low']:SetText("100")
     _G[widthSlider:GetName() .. 'High']:SetText("600")
     widthSlider:SetValue(addonTable.db.width)
+    local syncing = false
     widthSlider:SetScript("OnValueChanged", function(self, value)
+        if syncing then return end
         value = math.floor(value / 10) * 10
         addonTable.db.width = value
         _G[self:GetName() .. 'Text']:SetText(string.format("Width: %d", value))
@@ -37,11 +39,23 @@ addonTable.ConfigPages.Layout = function(panel, ctx)
     _G[heightSlider:GetName() .. 'High']:SetText("1000")
     heightSlider:SetValue(addonTable.db.height)
     heightSlider:SetScript("OnValueChanged", function(self, value)
+        if syncing then return end
         value = math.floor(value / 10) * 10
         addonTable.db.height = value
         _G[self:GetName() .. 'Text']:SetText(string.format("Height: %d", value))
         UpdateTracker()
     end)
+
+    -- Called after the tracker is resized with a grip. The sliders move in steps
+    -- of 10, so they must not write their rounded value back.
+    addonTable.RefreshSizeSliders = function()
+        syncing = true
+        widthSlider:SetValue(addonTable.db.width)
+        heightSlider:SetValue(addonTable.db.height)
+        syncing = false
+        _G[widthSlider:GetName() .. 'Text']:SetText(string.format("Width: %d", addonTable.db.width))
+        _G[heightSlider:GetName() .. 'Text']:SetText(string.format("Height: %d", addonTable.db.height))
+    end
 
     local paddingSlider = CreateLabeledSlider("UIThingsTrackerPaddingSlider", panel)
     paddingSlider:SetPoint("TOPLEFT", 20, -95)

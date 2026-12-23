@@ -202,7 +202,7 @@ do
     assert(F.IsActive() and F.ZoneMatches("Durotar", here) and not F.ZoneMatches("Elwynn Forest", here))
     assert(not F.ZoneMatches(secret, here))
     assert(addon.charDB.zoneFilter == "here", "filter choice persists in the per-character DB")
-    for _, mode in ipairs({ "done", "low" }) do
+    for _, mode in ipairs({ "done", "low", "instance" }) do
         F.SetZoneMode(mode)
         assert(F.GetZoneMode() == mode and F.IsActive(), "status chips are real filter modes")
         assert(F.ZoneMatches("Elwynn Forest", here), "status chips do not filter by zone")
@@ -215,7 +215,7 @@ do
     print("PASS: search terms, secret-safe matching, filter modes and per-character persistence")
 end
 
--- Search box + the four filter chips build and update on the frame mock without errors.
+-- Search box + the five filter chips build and update on the frame mock without errors.
 do
     local F = addon.QuestFilter
     local changes = 0
@@ -223,17 +223,20 @@ do
     addon.charDB = {}
     local barFrame = addon.FilterBar.Create({}, frame(), function() changes = changes + 1 end)
     assert(barFrame and addon.FilterBar.Create({}, frame(), function() end) == barFrame, "bar is created once")
-    addon.FilterBar.Update({ all = 5, here = 2, done = 1, low = 3, hereName = "Durotar" })
+    addon.FilterBar.Update({ all = 5, here = 2, done = 1, low = 3, instance = 4, hereName = "Durotar" })
     local chipScroll = barFrame.children[2]
     local chipRow = chipScroll.child.children
-    assert(#chipRow == 4, "only All, Here, Completed and Low level chips exist")
+    assert(#chipRow == 5, "only All, Here, Completed, Low level and Dungeon/Raid chips exist")
     local labels = {}
     for i, chip in ipairs(chipRow) do labels[i] = chip.label.text end
-    assert(labels[1] == "All 5" and labels[2] == "Here 2" and labels[3] == "Completed 1" and labels[4] == "Low level 3")
+    assert(labels[1] == "All 5" and labels[2] == "Here 2" and labels[3] == "Completed 1" and labels[4] == "Low level 3"
+        and labels[5] == "Dungeon/Raid 4")
     chipRow[4].scripts.OnClick(chipRow[4])
     assert(F.GetZoneMode() == "low" and changes == 1)
     chipRow[4].scripts.OnClick(chipRow[4])
     assert(F.GetZoneMode() == "all", "clicking the selected chip returns to All")
+    chipRow[5].scripts.OnClick(chipRow[5])
+    assert(F.GetZoneMode() == "instance")
     addon.FilterBar.Update({ all = 0, here = 0, hereName = "" })
     addon.charDB = savedCharDB
     for i = #mutations, 1, -1 do mutations[i] = nil end -- bar layout is addon-owned, not under test below
@@ -624,6 +627,41 @@ do
     wipe(cache)
     print("PASS: quest type filters (repeatable, trivial, account) with API feature detection")
 end
+
+-- The Dungeon/Raid chip goes by quest tag, or by type for world quests.
+do
+    local F = addon.QuestFilter
+    local QuestPassesFilter = upvalue(renderers.quests, "QuestPassesFilter")
+    local status = upvalue(QuestPassesFilter, "PassesStatusFilter")
+    local isInstance = upvalue(status, "IsInstanceQuest")
+    local facade = upvalue(isInstance, "C_QuestLog")
+    local cache = upvalue(QuestPassesFilter, "filterResultCache")
+    local savedTag, savedHeader, savedCharDB = facade.GetQuestTagInfo, facade.GetHeaderIndexForQuest, addon.charDB
+    addon.charDB = {}
+    facade.GetHeaderIndexForQuest = function() return nil end
+    facade.GetQuestTagInfo = nil
+    assert(isInstance(9001) == false, "a client without the API has no dungeon quests")
+    local tags, reads = {
+        [9001] = { tagID = 81 }, [9002] = { tagID = 62 }, [9003] = { tagID = 85 }, [9004] = { tagID = 88 },
+        [9005] = { tagID = 89 }, [9006] = { tagID = 137, worldQuestType = 6 }, [9007] = { tagID = 141, worldQuestType = 8 },
+        [9011] = { tagID = 1 }, [9012] = { tagID = 109, worldQuestType = 2 }, [9013] = {},
+    }, 0
+    facade.GetQuestTagInfo = function(id) reads = reads + 1; return tags[id] end
+    F.SetZoneMode("instance")
+    local function passes(id) wipe(cache); return QuestPassesFilter(id) end
+    for id = 9001, 9007 do assert(passes(id), "dungeon/raid quest " .. id) end
+    for id = 9011, 9013 do assert(not passes(id), "other quest " .. id) end
+    local before = reads
+    assert(passes(9001) and not passes(9011) and reads == before, "answers are cached")
+    assert(not passes(9020), "a quest without a tag is not listed")
+    tags[9020] = { tagID = 81 }
+    assert(passes(9020), "a missing tag is asked for again")
+    F.SetZoneMode("all")
+    assert(passes(9011), "All shows everything")
+    facade.GetQuestTagInfo, facade.GetHeaderIndexForQuest, addon.charDB = savedTag, savedHeader, savedCharDB
+    wipe(cache)
+    print("PASS: dungeon/raid filter by quest tag and world quest type")
+end
 do
     combat = false
     local applyFade = upvalue(addon.ObjectiveTracker.UpdateSettings, "ApplyIdleFade")
@@ -922,6 +960,7 @@ assert(loadfile("tests/config.lua"))(addon, frame)
 assert(loadfile("tests/preview.lua"))(addon, secret)
 assert(loadfile("tests/rewards.lua"))(addon, function(value) combat = value end, secret)
 assert(loadfile("tests/arrow.lua"))(addon, secret)
+assert(loadfile("tests/layout.lua"))(addon, function(value) combat = value end, frame, deferred)
 for _, path in ipairs({ "Core.lua", "ObjectiveTracker.lua", "utils/Secret.lua", "utils/MapTaintGuard.lua",
     "utils/Deferred.lua", "utils/QuestModel.lua", "utils/RepDebug.lua", "utils/QuestFilter.lua",
     "utils/FilterBar.lua", "utils/QuestMenu.lua", "utils/QuestRewards.lua", "utils/RowPreview.lua", "utils/WaypointArrow.lua", "config/pages/Arrow.lua", "LayoutIntegration.lua",

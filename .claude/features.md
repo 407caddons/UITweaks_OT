@@ -11,7 +11,7 @@ Ease scale:
 - **Hard**: multiple sessions, new architecture or fragile APIs
 
 Already shipped, so not suggested again:
-- search box and the All / Here / Completed / Low level chips
+- search box and the All / Here / Completed / Low level / Dungeon/Raid chips
 - campaign/zone grouping
 - favorites (Alt+click, per character)
 - right-click quest menu and group header menu

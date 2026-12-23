@@ -720,6 +720,31 @@ do
     end
 end
 
+-- Dungeon and raid quests carry a quest tag; world quests use a type instead.
+-- Neither changes, so readable answers are kept for the session. A quest whose
+-- tag is missing is asked again, because its data may not have loaded yet.
+local IsInstanceQuest
+do
+    local QuestTag = Enum.QuestTag or {}
+    local QuestTagType = Enum.QuestTagType or {}
+    local instanceTags = {
+        [QuestTag.Dungeon or 81] = true,
+        [QuestTag.Heroic or 85] = true,
+        [QuestTag.Raid or 62] = true,
+        [QuestTag.Raid10 or 88] = true,
+        [QuestTag.Raid25 or 89] = true,
+    }
+    local instanceTypes = { [QuestTagType.Dungeon or 6] = true, [QuestTagType.Raid or 8] = true }
+    local known = {}
+    IsInstanceQuest = function(questID)
+        if known[questID] ~= nil then return known[questID] end
+        local info = C_QuestLog.GetQuestTagInfo and C_QuestLog.GetQuestTagInfo(questID)
+        if type(info) ~= "table" then return false end
+        known[questID] = instanceTags[info.tagID or 0] or instanceTypes[info.worldQuestType or 0] or false
+        return known[questID]
+    end
+end
+
 local function GetQuestLevelSuffix(questID)
     if not addonTable.db.showQuestLevel then return "" end
     local level = GetQuestLevel(questID)
@@ -1542,7 +1567,7 @@ end
 -- A quest is listed when its zone passes the zone chip and its zone, title or
 -- objective text contains every search term. Results are cached per pass.
 local zoneNameCache, filterResultCache = {}, {}
-local filterBarData = { all = 0, here = 0, done = 0, low = 0, hereName = "" }
+local filterBarData = { all = 0, here = 0, done = 0, low = 0, instance = 0, hereName = "" }
 
 local function GetQuestZoneName(questID)
     local cached = zoneNameCache[questID]
@@ -1597,11 +1622,12 @@ local function HasTypeFilters()
     return db.hideRepeatableQuests or db.hideTrivialQuests or db.hideAccountQuests
 end
 
--- The "Completed" and "Low level" chips filter on quest status, not zone.
+-- The "Completed", "Low level" and "Dungeon/Raid" chips filter on the quest, not its zone.
 local function PassesStatusFilter(questID)
     local mode = Filter.GetZoneMode()
     if mode == "done" then return C_QuestLog.IsComplete(questID) == true end
     if mode == "low" then return IsLowLevelQuest(questID) end
+    if mode == "instance" then return IsInstanceQuest(questID) end
     return true
 end
 
@@ -1629,7 +1655,8 @@ end
 -- Feeds the chip strip: counts honour the search text but not the selected chip.
 local function CollectFilterBarData()
     local data = filterBarData
-    data.all, data.here, data.done, data.low, data.hereName = 0, 0, 0, 0, ucState.hereZone or ""
+    data.all, data.here, data.done, data.low, data.instance = 0, 0, 0, 0, 0
+    data.hereName = ucState.hereZone or ""
     local seen = {}
     for i = 1, #trackerQuests do
         local questID = trackerQuests[i]
@@ -1640,6 +1667,7 @@ local function CollectFilterBarData()
                 data.all = data.all + 1
                 if C_QuestLog.IsComplete(questID) then data.done = data.done + 1 end
                 if IsLowLevelQuest(questID) then data.low = data.low + 1 end
+                if IsInstanceQuest(questID) then data.instance = data.instance + 1 end
                 if ucState.hereNames[zoneName:lower()] then data.here = data.here + 1 end
             end
         end
@@ -1772,6 +1800,17 @@ ApplyNativeTrackerSuppression = function(shouldHide)
     end
 end
 -- ============================================================
+-- Smallest size the resize grips allow; matches the sliders' minimum.
+addonTable.ObjectiveTracker.MIN_SIZE = 100
+function addonTable.ObjectiveTracker.SetMinSize(frame)
+    local size = addonTable.ObjectiveTracker.MIN_SIZE
+    if frame.SetResizeBounds then
+        frame:SetResizeBounds(size, size)
+    elseif frame.SetMinResize then
+        frame:SetMinResize(size, size)
+    end
+end
+
 local function SetupCustomTracker()
     if trackerFrame then return end
     local settings = addonTable.db
@@ -1792,6 +1831,7 @@ local function SetupCustomTracker()
     trackerBody = CreateFrame("Frame", "UIThingsTrackerBody", trackerFrame, "BackdropTemplate")
     trackerBody:SetMovable(true)
     trackerBody:SetResizable(true)
+    addonTable.ObjectiveTracker.SetMinSize(trackerBody)
     trackerBody:SetClampedToScreen(true)
     trackerBody:SetFrameStrata(settings.strata or "LOW")
     trackerBody:SetSize(settings.width, settings.height)
@@ -1869,19 +1909,64 @@ local function SetupCustomTracker()
     rTex:SetTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
     rTex:SetAllPoints()
     resizeHandle:EnableMouse(true)
-    resizeHandle:SetScript("OnMouseDown", function()
-        if not InCombatLockdown() and not addonTable.db.locked then trackerBody:StartSizing("BOTTOMRIGHT") end
-    end)
-    resizeHandle:SetScript("OnMouseUp", function()
+    resizeHandle:Hide() -- UpdateSettings shows it while the tracker is unlocked
+    trackerBody.resizeHandle = resizeHandle
+    -- Until sizing is stopped the tracker follows the cursor, so after a fight
+    -- its size means nothing: go back to the saved size and position.
+    local function DropResize()
+        local db = addonTable.db
+        local point = db.point or "TOPRIGHT"
+        trackerBody:StopMovingOrSizing()
+        trackerBody:ClearAllPoints()
+        trackerBody:SetPoint(point, UIParent, point, db.x or 0, db.y or 0)
+        addonTable.ObjectiveTracker.UpdateSettings()
+    end
+    local function StopSizing()
+        if not resizeHandle.sizing then return end
+        resizeHandle.sizing = false
         if InCombatLockdown() then
-            deferred.Put("stop-moving", function() trackerBody:StopMovingOrSizing() end)
+            deferred.Put("stop-moving", DropResize)
             return
         end
         trackerBody:StopMovingOrSizing()
-        local w, h = trackerBody:GetSize()
-        addonTable.db.width = w
-        addonTable.db.height = h
+        addonTable.ObjectiveTracker.CommitResize(trackerBody)
+    end
+    resizeHandle:SetScript("OnMouseDown", function(self, button)
+        if button ~= "LeftButton" or InCombatLockdown() or addonTable.db.locked then return end
+        self.sizing = true
+        trackerBody:StartSizing("BOTTOMRIGHT")
     end)
+    resizeHandle:SetScript("OnMouseUp", StopSizing)
+    resizeHandle:SetScript("OnHide", StopSizing)
+end
+
+-- Saves the size and position of a frame that was just resized (the tracker
+-- itself or its Layout Mode preview) and applies them to the tracker. Sizing
+-- re-anchors a frame, so the offsets are worked out again for the saved anchor
+-- point; saving only the size would move the tracker on the next reload.
+function addonTable.ObjectiveTracker.CommitResize(frame)
+    local db = addonTable.db
+    if not db or not trackerBody or InCombatLockdown() then return end
+    local left, right, top, bottom = frame:GetLeft(), frame:GetRight(), frame:GetTop(), frame:GetBottom()
+    if not (left and right and top and bottom) then return end
+    local minSize = addonTable.ObjectiveTracker.MIN_SIZE
+    local width = math.max(minSize, math.floor(right - left + 0.5))
+    local height = math.max(minSize, math.floor(top - bottom + 0.5))
+    right, bottom = left + width, top - height -- the top-left corner stays put
+
+    local point = db.point or "TOPRIGHT"
+    local screenWidth, screenHeight = UIParent:GetWidth(), UIParent:GetHeight()
+    local x = point:find("LEFT") and left or point:find("RIGHT") and right - screenWidth
+        or (left + right - screenWidth) / 2
+    local y = point:find("TOP") and top - screenHeight or point:find("BOTTOM") and bottom
+        or (top + bottom - screenHeight) / 2
+    db.width, db.height, db.point = width, height, point
+    db.x, db.y = math.floor(x + 0.5), math.floor(y + 0.5)
+
+    trackerBody:ClearAllPoints()
+    trackerBody:SetPoint(point, UIParent, point, db.x, db.y)
+    addonTable.ObjectiveTracker.UpdateSettings()
+    if addonTable.RefreshSizeSliders then addonTable.RefreshSizeSliders() end
 end
 
 local function StopRuntime()
@@ -2155,6 +2240,11 @@ function addonTable.ObjectiveTracker.UpdateSettings()
         trackerBody:SetBackdropColor(0, 0, 0, 0.5)
         trackerBody:SetBackdropBorderColor(1, 1, 1, 1)
     end
+
+    -- The grip is for unlocked trackers only. In the shared Layout Mode the
+    -- preview has its own grip (LayoutIntegration.lua), above the drag overlay.
+    trackerBody.resizeHandle:SetShown(not addonTable.db.locked
+        and not addonTable.ObjectiveTracker.layoutActive)
 
     -- Mute/unmute default Blizzard quest sounds
     local shouldMute = addonTable.db.enabled and addonTable.db.muteDefaultQuestSounds

@@ -228,4 +228,21 @@ do
     assert(store.configScroll == 123, "non-numeric offsets are ignored")
     assert(showHandler, "scroll position is restored when the panel is shown")
 end
+-- After a grip resize the size sliders follow without writing rounded values back.
+do
+    local fired = 0
+    for _, name in ipairs({ "UIThingsWidthSlider", "UIThingsHeightSlider" }) do
+        local slider, changed = g[name], nil
+        for _, h in ipairs(handlers) do
+            if h.obj == slider and h.event == "OnValueChanged" then changed = h.fn end
+        end
+        assert(changed, name .. " has a change handler")
+        rawset(slider, "SetValue", function(self, value) fired = fired + 1; changed(self, value) end)
+    end
+    store.width, store.height = 455, 1255
+    addon.RefreshSizeSliders()
+    assert(fired == 2 and store.width == 455 and store.height == 1255, "slider sync must not change the size")
+    g.UIThingsWidthSlider:SetValue(300)
+    assert(store.width == 300, "the sliders still work afterwards")
+end
 print("PASS: settings panel builds all pages in order and every control handler runs (" .. #handlers .. " scripts)")
