@@ -27,6 +27,7 @@ Runs standalone; when the main LunaUITweaks addon is present, registers its conf
 | `utils/FilterBar.lua` | Search box and the All / Here / Completed / Low level / Dungeon/Raid chips above the list (addon-owned frames) |
 | `utils/QuestMenu.lua` | Addon-owned right-click quest menu (no Blizzard menu/dropdown/StaticPopup APIs). Opens at the cursor out of combat; destructive entries need a second click. |
 | `utils/QuestRewards.lua` | Quest reward readers with their own caches: reputation text, reward icons for regular quests, world-quest reward icon, and `WithSelectedQuest`. Pure data, no frames. |
+| `utils/QuestIcons.lua` | Quest title icon (atlas or texture) from C APIs only. Replaces `QuestUtil.GetQuestIconActiveForQuestID`, which taints the map. |
 | `utils/RowPreview.lua` | Hover tooltip for tracker rows (`RowPreview.New(getObjectives)` returns `Show`/`Hide`), drawn into the addon-owned `LunaObjectiveTrackerPreviewTooltip`. |
 | `config/Theme.lua`, `Dropdown.lua`, `Helpers.lua`, `TrackerWidgets.lua`, `pages/*.lua`, `TrackerPanel.lua`, `ConfigWindow.lua` | Standalone config window and the Tracker panel. `TrackerPanel.lua` builds the scroll container and calls one builder per page from `pages/` (General, Sorting, Display, Behavior, Sounds, Layout, Fonts, Colors) with a `{ tab, UpdateTracker }` context; shared widgets are in `TrackerWidgets.lua`. A new page needs a file, a TOC line in both TOCs, and an entry in `PAGES` and the `heights` table. The panel is reused as a tab when the main addon is present. |
 | `ObjectiveTracker.lua` | The tracker: rendering, section renderers, secure item buttons, native tracker suppression, events, tickers |
@@ -90,6 +91,7 @@ WoW's secure execution model taints addon code that touches Blizzard's protected
 - **Unsafe hooks on Blizzard frames:** `hooksecurefunc(frame, "Method", cb)` and `frame:HookScript(...)` both taint the frame. `HookScript` on **addon-owned** frames is fine and is used throughout.
 - Track addon state about Blizzard frames in side tables keyed by frame ref (weak-keyed, e.g. `setmetatable({}, { __mode = "k" })`), never on the frame itself.
 - **Never patch, replace or wrap Blizzard globals, mixin methods or pooled frames.** Local facades only (see Secret Values).
+- **Never call Blizzard's Lua quest helpers** (`QuestUtil.*`, `QuestUtils_*`, `QuestCache`, `QuestEventListener`). They store addon-tainted entries in shared caches; the map reads them and its pins then fail in combat with `SetPassThroughButtons()` blocked, without the user touching the addon. `pcall` and `Secret` facades do **not** prevent this: facades are only taint-safe around C APIs (`C_*`). Use `utils/QuestIcons.lua` for quest icons. A test enforces this.
 - **Timers do not clear taint.** `C_Timer.After` defers execution; it does not make addon code secure or remove taint from anything that code set. Never use a timer as a "taint fix".
 - **Never add frames to `UISpecialFrames`.** `CloseAllWindows` (Escape and every loading screen) would read an addon-written entry and taint the chain, breaking the native tracker. The config window closes on Escape through its own `OnKeyDown`. A test enforces this.
 - **Tooltips:**
@@ -109,7 +111,8 @@ Blizzard's `ObjectiveTrackerFrame` is hidden without touching its children, pins
 - `db.debugNativeTracker` (`/lotnative on`) bypasses suppression entirely. Use it to check whether a taint error comes from this code.
 
 ### Map / Quest Log Taint
-- Opening quest details uses `QuestMapFrame_OpenToQuestDetails(questID)` directly, **out of combat only**. It focuses the quest in the map's details frame, which Blizzard re-reads when refreshing map pins.
+- **Forever:** clicking a quest and "Show on map" only call the C function `C_Map.OpenWorldMap(mapID)`, out of combat. It fires `WORLD_MAP_OPEN`, so Blizzard opens the map itself. Do not call `QuestMapFrame_*`, `OpenWorldMap` or `OpenQuestLog` there; the details page is deliberately not opened.
+- **Retail:** opening quest details uses `QuestMapFrame_OpenToQuestDetails(questID)` directly, **out of combat only**. It focuses the quest in the map's details frame, which Blizzard re-reads when refreshing map pins.
 - **Do not** replace `WorldMapFrame.AcquirePin`, shadow pin methods (`SetPassThroughButtons`, `SetPropagateMouseClicks` …) or re-set pin scripts to compensate. That approach (the old `MapTaintGuard`) widened the insecure surface, tainted Area-POI tooltip widgets, and poisoned secret text measurements. `utils/MapTaintGuard.lua` remains only as a no-op stub with a "do not restore" note.
 - If a new map or tooltip taint error appears, diagnose it on the exact client build first: use `/lotnative on`, reproduce, and narrow down the originating addon interaction before patching anything.
 

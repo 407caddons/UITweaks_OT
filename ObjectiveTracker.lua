@@ -38,7 +38,6 @@ local C_QuestLine = Secret.QueryAPI(C_QuestLine)
 local C_PerksActivities = Secret.QueryAPI(C_PerksActivities)
 local C_ContentTracking = Secret.QueryAPI(C_ContentTracking, { GetTrackedIDs = {} })
 local C_ChallengeMode = Secret.QueryAPI(C_ChallengeMode)
-local QuestUtil = Secret.QueryAPI(QuestUtil)
 local IsInInstance = Secret.WrapQuery(IsInInstance, false)
 local GetAchievementInfo = Secret.WrapQuery(GetAchievementInfo)
 local GetAchievementNumCriteria = Secret.WrapQuery(GetAchievementNumCriteria, 0)
@@ -207,8 +206,22 @@ do
         return GetQuestLogIsAutoComplete ~= nil and GetQuestLogIsAutoComplete(logIndex) == 1
     end
 
+    -- WoW Forever is interface 16xxx (Retail 12xxxx, other Classic builds differ).
+    local interface = GetBuildInfo and select(4, GetBuildInfo())
+    local isForever = type(interface) == "number" and interface >= 16000 and interface < 20000
+
     OpenQuestDetails = function(questID)
-        if QuestMapFrame_OpenToQuestDetails then
+        if isForever then
+            -- Blizzard's quest-details code run from here leaves addon-tainted
+            -- state that map pins read later, in combat. This C call only fires
+            -- WORLD_MAP_OPEN, so Blizzard opens the map itself. No fallback to
+            -- the Lua functions: the details page is deliberately not opened.
+            local mapID = GetQuestUiMapID and GetQuestUiMapID(questID)
+            if not Secret.CanAccessValue(mapID) or type(mapID) ~= "number" or mapID <= 0 then mapID = nil end
+            if C_Map and C_Map.OpenWorldMap then
+                C_Map.OpenWorldMap(mapID or C_Map.GetBestMapForUnit("player"))
+            end
+        elseif QuestMapFrame_OpenToQuestDetails then
             -- Opens the world map + quest log and focuses the quest (no
             -- separate ToggleQuestLog needed — OpenToQuestDetails calls
             -- OpenQuestLog itself). Do not replace or wrap map pin methods to
@@ -1410,23 +1423,13 @@ local function AddLine(text, isHeader, questID, achieID, isObjective, overrideCo
             end
 
             if questID then
-                local iconAsset, isAtlas
-                if QuestUtil and QuestUtil.GetQuestIconActiveForQuestID then
-                    iconAsset, isAtlas = QuestUtil.GetQuestIconActiveForQuestID(questID)
-                end
-
+                -- Never Blizzard's QuestUtil: it taints the map (see QuestIcons.lua).
+                local iconAsset, isAtlas = addonTable.QuestIcons.Get(questID)
                 btn.Icon:SetTexture(nil)
-                if iconAsset and isAtlas then
+                if isAtlas then
                     btn.Icon:SetAtlas(iconAsset, true)
-                elseif iconAsset then
-                    btn.Icon:SetTexture(iconAsset)
                 else
-                    local isComplete = C_QuestLog.IsComplete(questID)
-                    if isComplete then
-                        btn.Icon:SetTexture("Interface\\GossipFrame\\ActiveQuestIcon")
-                    else
-                        btn.Icon:SetTexture("Interface\\GossipFrame\\AvailableQuestIcon")
-                    end
+                    btn.Icon:SetTexture(iconAsset)
                 end
                 btn.Icon:SetSize(14, 14)
                 btn.Icon:Show()

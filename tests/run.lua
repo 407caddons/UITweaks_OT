@@ -798,6 +798,40 @@ do
     assert(opened == nil, "menus never open in combat")
     combat = false
 
+    -- Opening a quest: Blizzard's details on Retail, only the C map call on Forever.
+    do
+        local open = upvalue(onClick, "OpenQuestDetails")
+        local maps = upvalue(open, "C_Map")
+        local savedOpen, savedBest = maps.OpenWorldMap, maps.GetBestMapForUnit
+        local savedDetails, savedUiMap = QuestMapFrame_OpenToQuestDetails, GetQuestUiMapID
+        local log = {}
+        QuestMapFrame_OpenToQuestDetails = function(id) log[#log + 1] = "details" .. id end
+        maps.OpenWorldMap = function(id) log[#log + 1] = "map" .. tostring(id) end
+        maps.GetBestMapForUnit = function() return 7 end
+        local questMap = 42
+        GetQuestUiMapID = function() return questMap end
+        local index
+        for i = 1, 20 do if debug.getupvalue(open, i) == "isForever" then index = i end end
+        assert(select(2, debug.getupvalue(open, index)) == false, "unknown clients keep the Retail path")
+        open(101)
+        debug.setupvalue(open, index, true)
+        open(101)
+        questMap = 0; open(101)
+        questMap = secret; open(101)
+        addon.db.clickOpenQuest = true
+        local savedShift, savedAlt, savedCtrl = IsShiftKeyDown, IsAltKeyDown, IsControlKeyDown
+        local function up() return false end
+        IsShiftKeyDown, IsAltKeyDown, IsControlKeyDown = up, up, up
+        combat = true
+        onClick({ questID = 101 }, "LeftButton")
+        combat = false
+        IsShiftKeyDown, IsAltKeyDown, IsControlKeyDown = savedShift, savedAlt, savedCtrl
+        assert(table.concat(log, ",") == "details101,map42,map7,map7", table.concat(log, ","))
+        debug.setupvalue(open, index, false)
+        maps.OpenWorldMap, maps.GetBestMapForUnit = savedOpen, savedBest
+        QuestMapFrame_OpenToQuestDetails, GetQuestUiMapID = savedDetails, savedUiMap
+    end
+
     -- Chat link: same insert / open-chat path as Shift+click.
     local inserted, opened_chat
     GetQuestLink = function(id) return "[quest:" .. id .. "]" end
@@ -960,10 +994,11 @@ assert(loadfile("tests/config.lua"))(addon, frame)
 assert(loadfile("tests/preview.lua"))(addon, secret)
 assert(loadfile("tests/rewards.lua"))(addon, function(value) combat = value end, secret)
 assert(loadfile("tests/arrow.lua"))(addon, secret)
+assert(loadfile("tests/icons.lua"))(addon)
 assert(loadfile("tests/layout.lua"))(addon, function(value) combat = value end, frame, deferred)
 for _, path in ipairs({ "Core.lua", "ObjectiveTracker.lua", "utils/Secret.lua", "utils/MapTaintGuard.lua",
     "utils/Deferred.lua", "utils/QuestModel.lua", "utils/RepDebug.lua", "utils/QuestFilter.lua",
-    "utils/FilterBar.lua", "utils/QuestMenu.lua", "utils/QuestRewards.lua", "utils/RowPreview.lua", "utils/WaypointArrow.lua", "config/pages/Arrow.lua", "LayoutIntegration.lua",
+    "utils/FilterBar.lua", "utils/QuestMenu.lua", "utils/QuestRewards.lua", "utils/QuestIcons.lua", "utils/RowPreview.lua", "utils/WaypointArrow.lua", "config/pages/Arrow.lua", "LayoutIntegration.lua",
     "config/Dropdown.lua",
     "config/Theme.lua", "config/Helpers.lua", "config/TrackerPanel.lua", "config/ConfigWindow.lua" }) do
     assert(loadfile(path))
